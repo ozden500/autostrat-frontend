@@ -8530,6 +8530,103 @@ var _CO2_E = {
     return parseFloat(pt.ice || 0) > 0 && parseFloat(pt.bev || 0) > 0;
   },
 
+  // ── Powertrain versions (2026-12-06, docs/POWERTRAIN_VERSIONS_SPEC.md; Python: financial_engine
+  // vehicle_versions / version_pt_basis_eur / version_specs / version_regs / version_split /
+  // version_cost_delta_eur / version_planning_mix). A model sold as several versions (ice / hev /
+  // phev / reev / bev) on one body; rolled_up_specs.versions, lead first; legacy rows read as before.
+  VERSION_TECHS: ['ice', 'hev', 'phev', 'reev', 'bev'],
+  VERSION_MEAN_P: 4.0,
+  versions: function(specs) {
+    specs = specs || {};
+    var self = this;
+    if (Array.isArray(specs.versions) && specs.versions.length) {
+      return specs.versions.filter(function(v) { return v && self.VERSION_TECHS.indexOf(v.tech) >= 0; })
+                           .map(function(v) { return Object.assign({}, v); });
+    }
+    var pwt = String(specs.pwt_type || 'ice_only');
+    var h = String(specs.hybrid_type || 'ICE').toUpperCase();
+    var comb = {tech: ({HEV: 'hev', PHEV: 'phev', REEV: 'reev'})[h] || 'ice'};
+    [['ice_fuel_L100km', 'fuel_L100km'], ['ice_co2_g_km', 'co2_g_km'], ['phev_blended_co2', 'phev_blended_co2'],
+     ['phev_elec_range_km', 'phev_elec_range_km']].forEach(function(p) { if (specs[p[0]] != null) comb[p[1]] = specs[p[0]]; });
+    var bev = {tech: 'bev'};
+    if (specs.bev_kwh_100km != null) bev.kwh_100km = specs.bev_kwh_100km;
+    if (specs.bev_range_km != null) bev.range_km = specs.bev_range_km;
+    if (pwt === 'bev_only') return [bev];
+    if (pwt === 'ice_and_bev' && comb.tech !== 'phev' && comb.tech !== 'reev' && this.hasBevVariant(specs)) {
+      var pt = specs.pt_tpc || {};
+      return [Object.assign(comb, {pt_eur: parseFloat(pt.ice || 0)}), Object.assign(bev, {pt_eur: parseFloat(pt.bev || 0)})];
+    }
+    return [comb];
+  },
+  versionPtBasis: function(specs) {
+    specs = specs || {};
+    if (specs.pt_basis_eur != null) return parseFloat(specs.pt_basis_eur);
+    var pt = specs.pt_tpc || {};
+    return this.hasBevVariant(specs) ? parseFloat(pt.ice || 0) + parseFloat(pt.bev || 0) : null;
+  },
+  versionSpecs: function(specs, ver, priceFactor) {
+    var s = Object.assign({}, specs || {}), t = (ver || {}).tech || 'ice';
+    if (priceFactor == null) priceFactor = 1.0;
+    ['versions', 'pt_tpc', 'pt_basis_eur'].forEach(function(k) { delete s[k]; });
+    if (t === 'bev') {
+      s.pwt_type = 'bev_only'; s.hybrid_type = 'BEV';
+      ['ice_fuel_L100km', 'ice_co2_g_km', 'phev_blended_co2', 'phev_elec_range_km'].forEach(function(k) { delete s[k]; });
+      if (ver.kwh_100km != null) s.bev_kwh_100km = ver.kwh_100km;
+      if (ver.range_km != null) s.bev_range_km = ver.range_km;
+    } else {
+      s.pwt_type = 'ice_only'; s.hybrid_type = t.toUpperCase();
+      delete s.bev_kwh_100km; delete s.bev_range_km;
+      [['fuel_L100km', 'ice_fuel_L100km'], ['co2_g_km', 'ice_co2_g_km'], ['phev_blended_co2', 'phev_blended_co2'],
+       ['phev_elec_range_km', 'phev_elec_range_km']].forEach(function(p) { if (ver[p[0]] != null) s[p[1]] = ver[p[0]]; });
+      if (t !== 'phev' && t !== 'reev') { delete s.phev_blended_co2; delete s.phev_elec_range_km; }
+    }
+    ['t_0_100_s', 'power_kw', 'kerb_mass_kg'].forEach(function(k) { if (ver[k] != null) s[k] = ver[k]; });
+    if (priceFactor !== 1.0 && s.price_eur_k) s.price_eur_k = Math.round(parseFloat(s.price_eur_k) * priceFactor * 1000) / 1000;
+    return s;
+  },
+  versionRegs: function(specs, year) {
+    var self = this, out = {};
+    this.versions(specs).forEach(function(v) {
+      out[v.tech] = self.regCo2(self.versionSpecs(specs, v), v.tech === 'bev' ? 1.0 : null, year);
+    });
+    return out;
+  },
+  versionSplit: function(attrs) {
+    var ks = Object.keys(attrs || {}), tot = 0, p = this.VERSION_MEAN_P, sp = 0, sh = {};
+    ks.forEach(function(k) { var a = Math.max(0, parseFloat(attrs[k] || 0)); tot += a; sp += Math.pow(a, p); });
+    if (!(tot > 0)) { ks.forEach(function(k) { sh[k] = 0; }); return {attr: 0, shares: sh}; }
+    ks.forEach(function(k) { sh[k] = Math.max(0, parseFloat(attrs[k] || 0)) / tot; });
+    return {attr: Math.pow(sp / ks.length, 1 / p), shares: sh};
+  },
+  versionCostDelta: function(specs, mix) {
+    if (!mix) return 0;
+    var vers = this.versions(specs), basis = this.versionPtBasis(specs);
+    if (vers.length < 2 || basis == null || vers.some(function(v) { return v.pt_eur == null; })) return 0;
+    var tot = 0, acc = 0;
+    vers.forEach(function(v) { tot += Math.max(0, parseFloat(mix[v.tech] || 0)); });
+    if (!(tot > 0)) return 0;
+    vers.forEach(function(v) { acc += Math.max(0, parseFloat(mix[v.tech] || 0)) / tot * parseFloat(v.pt_eur); });
+    return Math.round((acc - basis) * 100) / 100;
+  },
+  versionPlanningMix: function(specs) {
+    var vers = this.versions(specs), out = {};
+    if (vers.length === 1) { out[vers[0].tech] = 1.0; return out; }
+    if (vers.every(function(v) { return v.mix_pct != null; })) {
+      var tot = 0; vers.forEach(function(v) { tot += parseFloat(v.mix_pct); }); tot = tot || 1;
+      vers.forEach(function(v) { out[v.tech] = parseFloat(v.mix_pct) / tot; });
+      return out;
+    }
+    var techs = vers.map(function(v) { return v.tech; });
+    if (techs.length === 2 && techs.indexOf('bev') >= 0) {
+      var s = specs.bev_mix_pct != null ? parseFloat(specs.bev_mix_pct) / 100 : this.DUAL_BEV_MIX;
+      s = Math.min(1, Math.max(0, s));
+      out[techs[0] === 'bev' ? techs[1] : techs[0]] = 1 - s; out.bev = s;
+      return out;
+    }
+    vers.forEach(function(v) { out[v.tech] = 1 / vers.length; });
+    return out;
+  },
+
   // variant_cost_delta_eur: a dual-energy car vs its both-powertrains basis at a BEV share
   variantCostDelta: function(ptTpc, bevShare) {
     if (!ptTpc || bevShare == null) return 0;
