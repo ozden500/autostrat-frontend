@@ -2941,15 +2941,11 @@ body.instructor-mode .body-wrap { grid-template-columns:194px 1fr !important; }
         </select>
       </div>
       <div class="study-field">
-        <label>Powertrain Type</label>
+        <label>Energy Concept <span style="text-transform:none;letter-spacing:0;color:var(--muted);">(sets the platform; the exact versions are chosen in §3)</span></label>
         <select id="st-pwt" style="width:100%;">
-          <option value="ICE">ICE — Internal Combustion</option>
-          <option value="HEV">HEV — Full Hybrid</option>
-          <option value="PHEV">PHEV — Plug-in Hybrid</option>
-          <option value="MULTI">Dual-energy — ICE and BEV versions</option>
-          <option value="REEV">REEV — Range Extender EV</option>
-          <option value="BEV">BEV — Battery Electric</option>
-          <option value="FCEV">FCEV — Fuel Cell</option>
+          <option value="ICE">Combustion — petrol / diesel / full-hybrid versions</option>
+          <option value="MULTI">Multi-energy — plug-in, range-extender and / or battery-electric versions</option>
+          <option value="BEV">Battery-electric only</option>
         </select>
       </div>
       <div class="study-field">
@@ -4896,6 +4892,7 @@ function getPrimaryOptions(type, configs) {
 function getSecondaryOptions(type, configs, primaryVal) {
   if (type==='platform') return configs.filter(c=>c.size_code===primaryVal).map(c=>({val:c.config_key, label:c.energy_type}));
   if (type==='ice_pwt')  return configs.filter(c=>String(c.cylinders)===primaryVal)
+      .filter(c=>!(_prop && _prop.study && ['PHEV','REEV'].indexOf(c.hybrid_tech)>=0 && _getEffectivePwtType()==='ICE'))
       .sort((a,b)=>(_ICE_ENGINE_TYPE_ORDER[a.hybrid_tech]??99)-(_ICE_ENGINE_TYPE_ORDER[b.hybrid_tech]??99))
       .map(c=>({val:c.config_key, label:(_ICE_ENGINE_TYPE_LABEL[c.hybrid_tech]||c.hybrid_tech)}));
   if (type==='tophat')   return configs.filter(c=>c.segment_code===primaryVal).map(c=>({val:c.config_key, label:c.body_type}));
@@ -13409,7 +13406,7 @@ function buildVehicleGantt() {
     const sn  = SEG_NAMES[v.segment_code] ||v.segment_code;
     const bc  = statusBarColor(v.status);
     const brand = _planBrand(v);
-    const pwtL = rs.pwt_type ? ({ice_only:'ICE', bev_only:'BEV', ice_and_bev:'ICE + BEV'}[rs.pwt_type] || String(rs.pwt_type).replace(/_/g, ' ').toUpperCase()) : '';
+    const pwtL = rs.pwt_type ? ({ice_only:'ICE', bev_only:'BEV', ice_and_bev:'Multi-energy'}[rs.pwt_type] || String(rs.pwt_type).replace(/_/g, ' ').toUpperCase()) : '';
     const sub = [sn, brand, rs.body_type, pwtL].filter(Boolean).map(_esc).join(' · ');
     let barHtml='';
     if(v.start_year&&v.start_quarter){
@@ -14375,7 +14372,7 @@ var _COM_STRIP = {
   fleet:      ['Per model: offer to fleets, fleet discount and the most fleet cars a quarter', 'Fleet contracts for the next 4 quarters, capacity taken from retail, delivery reputation'],
   markets:    ['Enter or exit countries; network spend per country', 'Where you may sell, your share there, and network / entry costs'],
   brand:      ['Brand budget and its split over the image dimensions', 'Brand strength and awareness, which every model’s attraction carries'],
-  emissions:  ['Credit-market stance per regime; BEV price gap for dual-energy models', 'Compliance cost or credit income, and buyers’ CO₂ charges'],
+  emissions:  ['Credit-market stance per regime; each version’s price gap for models sold in several versions', 'Compliance cost or credit income, and buyers’ CO₂ charges'],
   warranty:   ['Company-wide warranty period; quality system and inspection per vehicle', 'Warranty cost per car (COGS) and the demand effect of the period'],
   aftersales: ['Parts price and retention programme per region; parts logistics and field service', 'Parts contribution, post-warranty retention, new-car loyalty and repair cost']
 };
@@ -15044,7 +15041,7 @@ function _renderEmissionsTab() {
      + (_emPlus.length ? '<div style="color:var(--green);">✦ ' + _emPlus.map(_emLi).join(' · ') + '</div>' : '')
      + '<div style="color:var(--muted2);font-size:10px;margin-top:4px;">What you can do: '
      + (_emShort.length ? 'sell more low-CO₂ cars where you are short (lifecycle or a new proposal) · ' : '')
-     + ((d.models || []).some(function(v) { return v.dual && v.variants; }) ? 'price the BEV variant of a dual-energy model lower (Dual-energy models, below) · ' : '')
+     + ((d.models || []).some(function(v) { return v.dual && v.variants; }) ? 'price a model’s BEV or plug-in version lower (Models sold in several versions, below) · ' : '')
      + 'set what you buy and sell credits at in the settlement quarter (Credit market, below).</div></div>';
   h += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px;">'
      + '<div style="background:var(--s2);border:1px solid var(--border);border-radius:6px;padding:8px 12px;"><div style="font-size:8px;color:var(--muted);text-transform:uppercase;">Rules</div><div style="font-size:13px;color:#34d399;font-weight:700;">' + _esc(d.preset) + '</div></div>'
@@ -15130,8 +15127,8 @@ function _renderEmissionsTab() {
   var duals = (d.models || []).filter(function(v) { return v.dual && v.variants; });
   if (duals.length) {
     h += head('MODELS SOLD IN SEVERAL VERSIONS', 'buyers choose between the versions · your lever is each version\u2019s price vs the lead version, per region · carries forward');
-    h += '<div style="font-size:10px;color:var(--text);margin-bottom:8px;line-height:1.5;">Each country\'s buyers compare the two variants (fuel or energy use, the price, CO\u2082 taxes and EV incentives). '
-       + 'A cheaper BEV variant sells more BEVs: lower fleet CO\u2082, less revenue per BEV. Each car costs its own variant (an ICE car has no battery, a BEV no engine).'
+    h += '<div style="font-size:10px;color:var(--text);margin-bottom:8px;line-height:1.5;">Each country\'s buyers compare the versions (fuel or energy use, the price, CO\u2082 taxes and EV incentives). '
+       + 'A cheaper BEV or plug-in version sells more of it: lower fleet CO\u2082, less revenue per car. Each car costs its own version (a combustion version has no traction battery, a BEV no engine).'
        + ' Any gap from ' + Math.round((d.gap_range || [-0.3])[0] * 100) + '% to +' + Math.round((d.gap_range || [0, 0.4])[1] * 100) + '%.'
        + (d.claimed ? '' : ' <span style="color:var(--muted)">(AI team: prices each model per region from its compliance cost, passing 75% of it, and of a BEV variant\u2019s extra build cost, into the price, within −20% … +30% of list, at most 5 points a quarter.)</span>') + '</div>';
     var regs = ['EU', 'NA', 'APAC', 'SA', 'MEA'];
@@ -26969,7 +26966,7 @@ function buildReviewSection() {
   var pwtL={ICE_ONLY:'ICE Only',BEV_ONLY:'BEV Only',ICE_AND_BEV:'Multi-Energy',ice_only:'ICE Only',bev_only:'BEV Only',ice_and_bev:'Multi-Energy'};
   var archL={DECENTRALIZED:'Decentralized',ZONAL:'Zonal (5-6 Zones)',CENTRALIZED:'Centralized (HPC)'};
   var chemN=typeof _BATTERY_PC!=='undefined'?_BATTERY_PC.CHEM:{};
-  var progBadge = dualVariant ? 'ICE + BEV MULTI-ENERGY PROGRAM' : hasIce ? 'ICE PROGRAM' : 'BEV PROGRAM';
+  var progBadge = dualVariant ? 'MULTI-ENERGY PROGRAM' : hasIce ? 'ICE PROGRAM' : 'BEV PROGRAM';
 
   function _f(n,d){return d?parseFloat(n||0).toFixed(d):Math.round(parseFloat(n||0));}
 
@@ -29985,7 +29982,19 @@ var _FAC_LABELS = {vehicle_plants:'🏭 Vehicle Plants',powertrain_plants:'⚙ P
 var _FAC_COLORS = {vehicle_plants:'var(--gold)',powertrain_plants:'var(--orange)',supplier_parks:'var(--cyan)'};
 var _refManufResult = null;
 
-function _pwtKeyFromProp(){return _pwtToManufKey((_prop.study&&_prop.study.rolled_up_specs&&_prop.study.rolled_up_specs.pwt_type)||'ice_only');}
+// The proposal's energy type (ice_only / ice_and_bev / bev_only): its platform's, as confirmProposal stores it and the
+// server reads it (a designed platform: its specs.pwt; a reused one: its config key, SMALL_BEV / LARGE_MULTI);
+// no platform yet: the study's energy concept (2026-12-07: was the study's for §7 / §8 / aftersales, the platform's
+// for the saved car, and a reused platform saved as ice_only).
+function _propPlatformPwt() {
+  var p = (_prop && _prop.platform) || {}, s = (_slotDesigned(p) ? p.specs : (p.module ? p.module.specs : null)) || {};
+  if (s.pwt) return s.pwt;
+  var ck = String((p.module && p.module.config_key) || s.config_key || ''), tail = ck.split('_').pop();
+  var byKey = {ICE: 'ice_only', BEV: 'bev_only', MULTI: 'ice_and_bev'}[tail];
+  if (byKey) return byKey;
+  return _pwtToManufKey((_prop && _prop.study && _prop.study.rolled_up_specs && _prop.study.rolled_up_specs.pwt_type) || 'ice_only');
+}
+function _pwtKeyFromProp(){return _propPlatformPwt();}
 function _getFacility(type,fid){return((_prop.operations&&_prop.operations[type])||[]).find(function(f){return f.id===fid;})||null;}
 
 function _getModuleDefsForType(type){
@@ -31386,7 +31395,7 @@ function _p7wPrice() {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({sop_qabs: se[0], eop_qabs: se[1], vehicle_id: (_prop.study || {}).id || null,
           segment_code: (_prop.study || {}).segment_code, platform_size: _getPlatformSize(), body_type: _getBodyType(),
-          pwt_type: _pwtToManufKey(((_prop.study || {}).rolled_up_specs || {}).pwt_type || ''),
+          pwt_type: _propPlatformPwt(),
           automation_level: al, shift_structure: 'CONTINENTAL',
           placements: slots.map(function (s) { return Object.assign({plant_id: w.pid, capacity_k: k, add_k: null, add_min: w.min || null}, s); })})
       }).then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
@@ -32778,7 +32787,7 @@ async function _shpPropCheck() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sop_qabs: se[0], eop_qabs: se[1], vehicle_id: (_prop.study || {}).id || null,
         segment_code: (_prop.study || {}).segment_code, platform_size: _getPlatformSize(), body_type: _getBodyType(),
-        pwt_type: _pwtToManufKey(((_prop.study || {}).rolled_up_specs || {}).pwt_type || ''),
+        pwt_type: _propPlatformPwt(),
         automation_level: vps[0].automation_level || 2, shift_structure: vps[0].shift_structure || 'CONTINENTAL', placements: pl }) });
     var d = await r.json();
     if (!r.ok) { msg.innerHTML = '<span style="color:var(--red);">' + _esc(d.detail || ('Refused (' + r.status + ')')) + '</span>'; return; }
@@ -34486,7 +34495,7 @@ function renderPropOpsCostSummary() {
     platform_size:      _getPlatformSize(),
     body_type:          _getBodyType(),
     segment_code:       (_prop.study && _prop.study.segment_code) || 'c_segment',
-    pwt_type:           _pwtToManufKey((_prop.study&&_prop.study.rolled_up_specs&&_prop.study.rolled_up_specs.pwt_type)||''),
+    pwt_type:           _propPlatformPwt(),
     jph:                ops.jph || 40,
     automation_level:   ops.automation_level || 2,
     platform_shared:    ops.platform_shared || false,
@@ -34667,7 +34676,7 @@ function _propConsSaved() {
   }
   var _plS = _getS('platform'), _pwtS = _getS('pwt'), _thS = _getS('tophat');
   var _edmS = _getS('epwt'), _batS = _getS('battery'), _esS = _getS('eands');
-  var _pwtType = _plS.pwt || 'ice_only';
+  var _pwtType = _propPlatformPwt();
   var _bodyC = _thS.config_key ? _thS.config_key.split('_').slice(1).join('_') : 'HB';
   var _mMode = function(k){ return (_prop[k]||{}).mode; };
   var _vrC = _blendVehicleRatings(
@@ -34791,7 +34800,7 @@ function calcPropBizCase() {
         platform_size:    _getPlatformSize(),
         body_type:        _getBodyType(),
         segment_code:     (_prop.study&&_prop.study.segment_code)||'c_segment',
-        pwt_type:         _pwtToManufKey((_prop.study&&_prop.study.rolled_up_specs&&_prop.study.rolled_up_specs.pwt_type)||''),
+        pwt_type:         _propPlatformPwt(),
         jph:              (_prop.operations&&_prop.operations.jph)||40,
         automation_level: (_prop.operations&&_prop.operations.automation_level)||2,
         platform_shared:  (_prop.operations&&_prop.operations.platform_shared)||false,
@@ -34846,7 +34855,7 @@ function calcPropBizCase() {
   // fees are an upfront outlay and a standard network there a quarterly cost. The team's
   // existing network is shared by all its vehicles, so it is not charged again here.
   var _newMkt = _propNewMarketCosts();
-  var _asPwt = (_prop.study && _prop.study.rolled_up_specs && _prop.study.rolled_up_specs.pwt_type) || 'ice_only';
+  var _asPwt = _propPlatformPwt();
   if (!_AFTERSALES_E.PWT[_asPwt]) _asPwt = 'ice_only';
   var _asRate = (SESSION_DISCOUNT_RATE || 8) / 100;
   // Display only (tally, §10 verdict, §9 "after" line): unit-weighted sums of the same per-car
@@ -35142,9 +35151,9 @@ function calcPropBizCase() {
             + (avg >= 0 ? 'costs ' : 'earns ') + '€' + Math.abs(Math.round(avg)) + '/car on average over the plan '
             + '(shortfall at the full penalty, credits at ' + Math.round(_CO2_E.CREDIT_VALUE_SHARE * 100) + '% of it), in the unit cost. '
             + 'Your whole fleet is what is measured: Commercial → 🍃 Emissions.'
-            + (_varDelta ? ' Dual-energy: an ICE car does without the e-motor and battery, a BEV without the engine; at '
+            + (_varDelta ? ' Several versions: each car is costed on its own powertrain (a combustion version has no traction battery, a BEV no engine); at '
                + Math.round(r.zev_share * 100) + '% BEV the unit cost is €' + Math.abs(Math.round(_varDelta)).toLocaleString()
-               + ' below both powertrains. In production buyers choose the variant; set the BEV price gap per region on Commercial → 🍃 Emissions.' : '')
+               + ' below all powertrains together. In production buyers choose the version; set each version\'s price gap per region on Commercial → 🍃 Emissions.' : '')
             + '</div>';
         })()
       + (function() {
@@ -35650,7 +35659,7 @@ async function confirmProposal(acceptedSop) {
     }
     var _plS  = _getS('platform'), _pwtS = _getS('pwt'),    _thS  = _getS('tophat');
     var _edmS = _getS('epwt'),     _batS = _getS('battery'), _esS  = _getS('eands');
-    var _pwtType = _plS.pwt || 'ice_only';
+    var _pwtType = _propPlatformPwt();
     var _bodyC = _thS.config_key ? _thS.config_key.split('_').slice(1).join('_') : 'HB';
 
     // Vehicle-level attribute blend (same weights as §6, via _blendVehicleRatings) — drives the
