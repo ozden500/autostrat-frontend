@@ -17010,17 +17010,23 @@ async function handleLogin() {
     document.getElementById('login-step1').style.display = 'none';
 
     // If session already exists in storage, skip step 2 and go straight in
-    if (sessionId && teamId && currentUser.role === sessionStorage.getItem('as_role')) {
+    // (a different team's PIN in this tab must not re-enter the stored team)
+    if (sessionId && teamId && currentUser.role === sessionStorage.getItem('as_role')
+        && (currentUser.role === 'instructor' || (sessionStorage.getItem('as_tname') || '') === (currentUser.team_name || ''))) {
       // Re-login: re-assert the claim (idempotent) so a team whose first claim was
       // lost is not left to the AI.
-      if (currentUser.role !== 'instructor' && !(await _claimTeam(sessionId, teamId))) {
-        err.textContent = 'Could not confirm your team is human-controlled. Check your connection and try again.';
-        btn.disabled = false; btn.textContent = 'Continue →';
-        document.getElementById('login-step1').style.display = 'block';
+      if (currentUser.role === 'instructor' || (await _claimTeam(sessionId, teamId))) {
+        enterSimulator();
         return;
       }
-      enterSimulator();
-      return;
+      // The stored session / team is gone (deleted session) or refused the claim:
+      // forget it and ask for a session, rather than dead-ending on the PIN screen.
+      ['as_sessionId', 'as_teamId', 'as_roundId', 'as_role', 'as_tname', 'as_color'].forEach(function (k) { try { sessionStorage.removeItem(k); } catch (e) {} });
+      sessionId = null; teamId = null; roundId = null;
+      setTimeout(function () {
+        var e2 = document.getElementById('login-error2');
+        if (e2) e2.textContent = 'Your previous session could not be re-joined. Paste the Session ID to join again.';
+      }, 0);
     }
 
     document.getElementById('login-step2').style.display = 'block';
