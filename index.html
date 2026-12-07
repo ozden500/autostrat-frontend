@@ -24371,9 +24371,12 @@ function _propSlotOk(k) {
   if (_slotDesigned(p)) return !!_propSlotEngine(k);
   return !!p.module;
 }
+// §3's slots to check: the powertrains ticked and the packs their versions need (none ticked: the first).
 function _propPwtSlots() {
-  var t = _getEffectivePwtType();
-  return t === 'ICE' ? ['pwt'] : t === 'BEV' ? ['epwt', 'battery'] : ['pwt', 'epwt', 'battery'];
+  var t = _getEffectivePwtType(), plan = _propVersionPlan(), out = [];
+  plan.versions.forEach(function(v) { [v.ice, v.epwt].forEach(function(k) { if (k && out.indexOf(k) < 0) out.push(k); }); });
+  if (!out.length) out.push(t === 'BEV' ? 'epwt' : 'pwt');
+  return out.concat(plan.packs);
 }
 // Market-years whose gross contribution is not positive (the §9 → §10 gate, renderComValidation)
 function _propComNegatives() {
@@ -24405,7 +24408,7 @@ function _propDstripChecks(n) {
   switch (n) {
     case 1: return [c(!!_prop.study, 'a study selected')];
     case 2: return [c(_propSlotOk('platform'), _prop.platform && _prop.platform.mode === 'reuse' ? 'a platform picked from the list' : 'platform size and powertrain set')];
-    case 3: return _propPwtSlots().map(function(k) { return c(_propSlotOk(k), {pwt: 'ICE powertrain', epwt: 'e-drive', battery: 'battery pack'}[k] + ' configured'); });
+    case 3: return _propPwtSlots().map(function(k) { return c(_propSlotOk(k), {pwt: 'engine 1', pwt2: 'engine 2', epwt: 'e-drive', battery: 'battery pack', battery2: 'plug-in pack'}[k] + ' configured'); });
     case 4: return [c(_propSlotOk('tophat'), 'top hat configured')];
     case 5: return [c(_propSlotOk('eands'), 'E&S configured (architecture chosen)')];
     case 6: return [c(true, 'nothing to set: press Continue when the specs look right')];
@@ -24943,7 +24946,7 @@ function _tophatSegmentOf(mod) {
   return (mod && (mod.donor_segment || _tophatConfigSegment(mod.config_key))) || null;
 }
 
-function buildModuleOptions(modType, propKey, nextFn) {
+function buildModuleOptions(modType, propKey, nextFn, opts) {
   if (modType === 'ice_pwt') _propIceSlot = propKey;      // the engine / battery form edits this slot
   if (modType === 'battery') _propBatSlot = propKey;
   var mods      = _prop.modules.filter(function(m){ return m.module_type === modType; });
@@ -24987,6 +24990,7 @@ function buildModuleOptions(modType, propKey, nextFn) {
       '</div>';
   });
   html += '</div>';
+  if (opts && opts.noModes) html = '';   // §3 engines / e-drives: picked from the powertrain list
 
   // ── Reuse / Modify: side-by-side comparison table ──
   if (currentSel && (currentSel.mode==='reuse' || (currentSel.mode==='derivative' && !currentSel.parent))) {
@@ -26195,6 +26199,7 @@ function _derivPanel(propKey) {
 
 // Re-render a proposal slot's section (the same target setPropModMode renders into).
 function _rerenderPropSlot(propKey, nextFn) {
+  if (['pwt', 'pwt2', 'epwt', 'battery', 'battery2'].indexOf(propKey) >= 0) { buildPWTSection(); return; }
   var secMap = {platform:2, pwt:3, epwt:3, battery:3, tophat:4, eands:5};
   var modMap = _PROP_SLOT_TYPE;
   var elMap  = {platform:'prop-platform-content', pwt:'prop-pwt-ice-content', epwt:'prop-pwt-epwt-content',
@@ -26285,6 +26290,7 @@ function setPropModMode(propKey, mode, nextFn) {
   specDefs.forEach(function(s) {
     if (_prop[propKey].specs[s.key] == null) _prop[propKey].specs[s.key] = s.def;
   });
+  if (['pwt', 'pwt2', 'epwt', 'battery', 'battery2'].indexOf(propKey) >= 0) { buildPWTSection(); return; }
   // Re-render the section
   var secMap = {platform:2, pwt:3, epwt:3, battery:3, tophat:4, eands:5};
   var modMap = _PROP_SLOT_TYPE;
@@ -26343,24 +26349,31 @@ function _propSlotTech(k) {
   return ck.indexOf('PHEV') >= 0 ? 'phev' : ck.indexOf('REEV') >= 0 ? 'reev' : ck.indexOf('HEV') >= 0 ? 'hev' : 'ice';
 }
 function _propVerCfg() {
-  if (!_prop.versions_cfg) _prop.versions_cfg = {second: false, bev: null, mix: {}};
+  if (!_prop.versions_cfg) _prop.versions_cfg = {mix: {}, lead: null};
+  if (!_prop.versions_cfg.mix) _prop.versions_cfg.mix = {};
   return _prop.versions_cfg;
 }
-// The versions this proposal sells, lead first: [{tech, ice, pack, epwt}] (slot keys), and which slots it needs.
+function _propPlug(x) { return x === 'phev' || x === 'reev'; }
+// A §3 powertrain slot in use: picked from the list (reuse), or a derivative / new design.
+function _pvOn(k) { var p = _prop[k]; return !!(p && p.mode); }
+// The versions this proposal sells, lead first (2026-12-07): one per powertrain ticked in §3's list,
+// engines in pwt / pwt2, an e-drive in epwt (the BEV version), and the packs they need: the BEV pack
+// in battery, a plug-in version's pack in battery (no BEV version) or battery2 (with one; two plug-in
+// versions share it). The lead is the team's pick (versions_cfg.lead), else the first.
 function _propVersionPlan() {
   var t = _getEffectivePwtType(), cfg = _propVerCfg(), out = [];
-  if (t === 'BEV') return {versions: [{tech: 'bev', epwt: 'epwt', pack: 'battery'}], needEpwt: true, packs: ['battery'], multi: false};
-  var main = _propSlotTech('pwt') || 'ice';
-  var plug = function(x) { return x === 'phev' || x === 'reev'; };
-  var bev = t === 'MULTI' && (cfg.bev != null ? !!cfg.bev : !plug(main));
-  var sec = cfg.second ? (_propSlotTech('pwt2') || null) : null;
-  out.push({tech: main, ice: 'pwt'});
-  if (cfg.second) out.push({tech: sec || '?', ice: 'pwt2'});
+  if (t === 'BEV') return {versions: [{tech: 'bev', epwt: 'epwt', pack: 'battery'}], needEpwt: true, packs: ['battery'], multi: false, bev: true};
+  if (_pvOn('pwt')) out.push({tech: _propSlotTech('pwt') || '?', ice: 'pwt'});
+  if (_pvOn('pwt2')) out.push({tech: _propSlotTech('pwt2') || '?', ice: 'pwt2'});
+  var bev = t === 'MULTI' && _pvOn('epwt');
   if (bev) out.push({tech: 'bev', epwt: 'epwt', pack: 'battery'});
   var packs = bev ? ['battery'] : [];
   out.forEach(function(v) {
-    if (v.ice && plug(v.tech)) { v.pack = bev ? 'battery2' : 'battery'; if (packs.indexOf(v.pack) < 0) packs.push(v.pack); }
+    if (v.ice && _propPlug(v.tech)) { v.pack = bev ? 'battery2' : 'battery'; if (packs.indexOf(v.pack) < 0) packs.push(v.pack); }
   });
+  var li = -1;
+  out.forEach(function(v, i) { if (li < 0 && cfg.lead && v.tech === cfg.lead) li = i; });
+  if (li > 0) out.unshift(out.splice(li, 1)[0]);
   return {versions: out, needEpwt: bev, packs: packs, multi: out.length > 1, bev: bev};
 }
 // One version's engines (consumption, performance) on its own modules, and its powertrain cost per car.
@@ -26408,47 +26421,182 @@ function _propVersions() {
   return {versions: vers, pt_basis_eur: Math.round(basis * 100) / 100};
 }
 function _propSyncVersionSlots() {
-  var plan = _propVersionPlan(), t = _getEffectivePwtType();
-  if (t === 'BEV') { _prop.pwt = null; _prop.pwt2 = null; _prop.battery2 = null; if (!_prop.epwt) _prop.epwt = {}; if (!_prop.battery) _prop.battery = {}; return plan; }
-  if (!_prop.pwt) _prop.pwt = {};
-  if (_propVerCfg().second) { if (!_prop.pwt2) _prop.pwt2 = {}; } else _prop.pwt2 = null;
-  if (plan.needEpwt) { if (!_prop.epwt) _prop.epwt = {}; } else _prop.epwt = null;
+  var t = _getEffectivePwtType();
+  ['pwt', 'pwt2', 'epwt'].forEach(function(k) { if (_prop[k] && !_prop[k].mode) _prop[k] = null; });   // unpicked
+  if (t === 'BEV') { _prop.pwt = null; _prop.pwt2 = null; _prop.battery2 = null; if (!_prop.battery) _prop.battery = {}; return _propVersionPlan(); }
+  if (t !== 'MULTI') _prop.epwt = null;
+  if (!_prop.pwt && _prop.pwt2) { _prop.pwt = _prop.pwt2; _prop.pwt2 = null; }   // engine 1 is filled first
+  var plan = _propVersionPlan();
   if (plan.packs.indexOf('battery') >= 0) { if (!_prop.battery) _prop.battery = {}; } else _prop.battery = null;
   if (plan.packs.indexOf('battery2') >= 0) { if (!_prop.battery2) _prop.battery2 = {}; } else _prop.battery2 = null;
   if (!_prop.pwt2 && _propIceSlot === 'pwt2') _propIceSlot = 'pwt';
   if (!_prop.battery2 && _propBatSlot === 'battery2') _propBatSlot = 'battery';
   return plan;
 }
-function onPropVersionToggle(kind, on) {
-  var cfg = _propVerCfg();
-  if (kind === 'second') cfg.second = !!on;
-  if (kind === 'bev') cfg.bev = !!on;
-  buildPWTSection();
-}
-function onPropVersionMix(tech, val) { _propVerCfg().mix[tech] = Math.max(0, Math.min(100, parseFloat(val) || 0)); }
+function onPropVersionMix(tech, val) { _propVerCfg().mix[tech] = Math.max(0, Math.min(100, parseFloat(val) || 0)); _propTallySchedule(); }
 function onPropIceTab(slot) { _propIceSlot = slot; buildPWTSection(); }
 function onPropBatTab(slot) { _propBatSlot = slot; buildPWTSection(); }
-function _propVersionsPanel(plan) {
-  var t = _getEffectivePwtType(), cfg = _propVerCfg(), MN = 'font-family:DM Mono,monospace;';
-  var h = '<div style="border:1px solid var(--border2);border-radius:4px;padding:10px;margin-bottom:12px;">' +
-    '<div style="' + MN + 'font-size:8px;text-transform:uppercase;letter-spacing:1px;color:var(--gold);margin-bottom:6px;">Versions sold</div>' +
-    '<div style="font-size:11px;color:var(--muted2);margin-bottom:8px;">One body, several powertrains: buyers in each country choose between the versions. ' +
-    'Each extra engine or pack is a module of its own (R&amp;D, tooling, sourcing).</div><table style="font-size:11px;border-collapse:collapse;">';
-  var row = function(label, ctrl, tech) {
-    return '<tr><td style="padding:3px 10px 3px 0;">' + ctrl + '</td><td style="padding:3px 10px 3px 0;color:var(--text);">' + label + '</td>' +
-      '<td style="padding:3px 0;">' + (tech && plan.multi ? '<input type="number" min="0" max="100" step="5" value="' +
-      (cfg.mix[tech] != null ? cfg.mix[tech] : Math.round(100 / plan.versions.length)) +
-      '" onchange="onPropVersionMix(\'' + tech + '\', this.value)" style="width:52px;background:var(--s3);border:1px solid var(--border2);color:var(--text);font-size:11px;"> % of sales (plan)' : '') + '</td></tr>';
+
+// ── §3 powertrain list (2026-12-07): every compatible engine and e-drive the team has (done or in
+// development) in one list; each ticked row is a version sold. A row's Modify starts a derivative of
+// it, the last row a new development. One version per technology for now (two engines of one type
+// need version keys, docs/POWERTRAIN_VERSIONS_SPEC.md); at most two engine versions and one BEV.
+function _pvModTech(m) {
+  if (m.module_type === 'epwt') return 'bev';
+  var ck = String(m.config_key || '');
+  return ck.indexOf('PHEV') >= 0 ? 'phev' : ck.indexOf('REEV') >= 0 ? 'reev' : ck.indexOf('HEV') >= 0 ? 'hev' : 'ice';
+}
+function _pv3Rows() {
+  var t = _getEffectivePwtType(), types = t === 'BEV' ? ['epwt'] : t === 'MULTI' ? ['ice_pwt', 'epwt'] : ['ice_pwt'];
+  return (_prop.modules || []).filter(function(m) {
+    if (types.indexOf(m.module_type) < 0) return false;
+    if (m.development_status !== 'completed' && m.development_status !== 'in_development') return false;
+    if (!_isPropModuleCompatible(m, m.module_type).ok) return false;
+    if (m.module_type === 'ice_pwt' && t === 'ICE' && _propPlug(_pvModTech(m))) return false;   // plug-ins need a multi-energy platform
+    return true;
+  }).sort(function(a, b) {
+    var ta = a.module_type === 'epwt' ? 1 : 0, tb = b.module_type === 'epwt' ? 1 : 0;
+    return ta - tb || String(a.name || '').localeCompare(String(b.name || ''));
+  });
+}
+function _pvSlotOf(m) {   // the slot selling this module as it is, or null
+  var ks = m.module_type === 'epwt' ? ['epwt'] : ['pwt', 'pwt2'];
+  for (var i = 0; i < ks.length; i++) { var p = _prop[ks[i]]; if (p && p.mode === 'reuse' && p.module && p.module.id === m.id) return ks[i]; }
+  return null;
+}
+// The slot a new version of technology `tech` goes to ('?' = a new engine, type not chosen yet), or null + why.
+function _pvFreeSlot(tech) {
+  var t = _getEffectivePwtType();
+  if (tech === 'bev') {
+    if (t === 'BEV') return 'epwt';
+    if (t !== 'MULTI') { toast('⚠ A BEV version needs a multi-energy study'); return null; }
+    if (_pvOn('epwt')) { toast('⚠ One BEV version per model: untick or remove the other e-drive first'); return null; }
+    return 'epwt';
+  }
+  if (tech !== '?' && ['pwt', 'pwt2'].some(function(k) { return _pvOn(k) && _propSlotTech(k) === tech; })) {
+    toast('⚠ One ' + (_VER_LBL[tech] || tech) + ' version per model for now: untick the other one first'); return null;
+  }
+  if (!_pvOn('pwt')) return 'pwt';
+  if (!_pvOn('pwt2')) return 'pwt2';
+  toast('⚠ At most two engine versions per model (plus one BEV version)'); return null;
+}
+function _pvAfter(k) {
+  if (_PROP_SLOT_TYPE[k] === 'ice_pwt') _propIceSlot = k;
+  buildPWTSection();
+  _propTallySchedule();
+}
+function onPv3Toggle(modId) {
+  var m = (_prop.modules || []).find(function(x) { return x.id === modId; });
+  if (!m) return;
+  var k = _pvSlotOf(m), cfg = _propVerCfg();
+  if (k) { _prop[k] = null; if (cfg.lead === _pvModTech(m)) cfg.lead = null; buildPWTSection(); _propTallySchedule(); return; }
+  k = _pvFreeSlot(_pvModTech(m));
+  if (!k) { buildPWTSection(); return; }
+  _prop[k] = {mode: 'reuse', module: m, parent: null, deriv: null, specs: m.specs || {}};
+  _pvAfter(k);
+}
+function onPv3Derive(modId) {
+  var m = (_prop.modules || []).find(function(x) { return x.id === modId; });
+  if (!m) return;
+  var k = _pvFreeSlot(_pvModTech(m));
+  if (!k) return;
+  _prop[k] = {mode: 'derivative', parent: m, module: null, deriv: null, specs: _derivUiSpecs(k, m)};
+  _pvAfter(k);
+}
+function onPv3New(kind) {
+  var k = _pvFreeSlot(kind === 'edrive' ? 'bev' : '?');
+  if (!k) return;
+  var specs = {};
+  (PROP_SPEC_DEFS[_PROP_SLOT_TYPE[k]] || []).forEach(function(s) { specs[s.key] = s.def; });
+  _prop[k] = {mode: 'new', module: null, parent: null, deriv: null, specs: specs};
+  _pvAfter(k);
+}
+function onPv3Remove(k) {
+  var cfg = _propVerCfg(), tech = k === 'epwt' ? 'bev' : _propSlotTech(k);
+  _prop[k] = null;
+  if (tech && cfg.lead === tech) cfg.lead = null;
+  buildPWTSection();
+  _propTallySchedule();
+}
+function onPv3Lead(tech) { _propVerCfg().lead = tech; buildPWTSection(); _propTallySchedule(); }
+
+function _pv3List() {
+  var rows = _pv3Rows(), t = _getEffectivePwtType(), MN = 'font-family:DM Mono,monospace;';
+  var th = function(x, al) {
+    return '<th style="' + MN + 'font-size:8px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);padding:7px 8px;text-align:' +
+      (al || 'center') + ';background:var(--s2);border-bottom:1px solid var(--border);">' + x + '</th>';
   };
-  var lead = plan.versions[0];
-  h += row('Lead: ' + (_VER_LBL[lead.tech] || 'engine (pick below)') + ' — engine 1', '<input type="checkbox" checked disabled>', lead.tech);
-  h += row('Second engine version (e.g. plug-in next to a petrol or hybrid engine)' + (cfg.second && plan.versions[1] ? ': ' + (_VER_LBL[plan.versions[1].tech] || 'pick engine 2') : ''),
-           '<input type="checkbox"' + (cfg.second ? ' checked' : '') + ' onchange="onPropVersionToggle(\'second\', this.checked)">', cfg.second ? plan.versions[1].tech : null);
-  if (t === 'MULTI')
-    h += row('BEV version (e-drive + BEV pack)', '<input type="checkbox"' + (plan.bev ? ' checked' : '') + ' onchange="onPropVersionToggle(\'bev\', this.checked)">', plan.bev ? 'bev' : null);
+  var pct = function(v) { v = parseFloat(v); return isNaN(v) ? '—' : Math.round(v > 1 ? v : v * 100) + '%'; };
+  var st = _prop.study || {};
+  var h = '<div style="' + MN + 'font-size:8px;text-transform:uppercase;letter-spacing:1px;color:var(--gold);margin-bottom:4px;">Powertrains for this model</div>' +
+    '<div style="font-size:11px;color:var(--muted2);margin-bottom:8px;">Tick each powertrain you want to sell on this body: every ticked one is a version buyers can choose. ' +
+    (t === 'ICE' ? 'Combustion study: petrol / diesel and full-hybrid engines.' :
+     t === 'BEV' ? 'Battery-electric study: pick the e-drive.' :
+     'Multi-energy study: engines of any type, plus one e-drive for a BEV version.') +
+    ' Listed: your modules that fit this segment and platform. One version per type for now.</div>';
+  h += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:660px;"><thead><tr>' +
+    th('Sell') + th('Module', 'left') + th('Type') + th('Power') + th('Reliability') + th('Emission tech / efficiency') +
+    th('Unit TPC', 'right') + th('Status') + th('') + '</tr></thead><tbody>';
+  rows.forEach(function(m) {
+    var on = !!_pvSlotOf(m), s = m.specs || {}, tech = _pvModTech(m), ed = m.module_type === 'epwt';
+    var late = m.ready_year && st.start_year &&
+      ((m.ready_year - 2025) * 4 + (m.ready_quarter || 1)) > ((st.start_year - 2025) * 4 + (st.start_quarter || 1));
+    var stTxt = (m.development_status === 'completed' ? '<span style="color:var(--green);">✓ Done</span>' : '<span style="color:var(--gold);">⏳ In dev</span>') +
+      (m.ready_year ? '<div style="' + MN + 'font-size:7px;margin-top:2px;color:' + (late ? 'var(--red)' : 'var(--muted2)') + ';">ready Q' +
+        (m.ready_quarter || 1) + ' ' + m.ready_year + (late ? ' · after SOP' : '') + '</div>' : '');
+    var td = 'padding:7px 8px;text-align:center;font-size:10px;color:var(--text);';
+    h += '<tr style="border-bottom:1px solid var(--border);' + (on ? 'background:var(--goldl);border-left:3px solid var(--gold);' : 'border-left:3px solid transparent;') + '">' +
+      '<td style="' + td + '"><input type="checkbox"' + (on ? ' checked' : '') + ' onchange="onPv3Toggle(\'' + m.id + '\')" style="cursor:pointer;width:15px;height:15px;"></td>' +
+      '<td style="padding:7px 8px;font-weight:600;font-size:11px;color:var(--white);">' + _esc(m.name || '') +
+        '<div style="' + MN + 'font-size:8px;color:var(--muted2);font-weight:400;">' + _esc(m.config_key || '') + '</div></td>' +
+      '<td style="' + td + '">' + (_VER_LBL[tech] || tech) + '</td>' +
+      '<td style="' + td + MN + '">' + (ed ? (s.power_kw ? Math.round(s.power_kw) + ' kW' : '—') : (s.power ? Math.round(s.power) + ' hp' : '—')) + '</td>' +
+      '<td style="' + td + MN + '">' + pct(s.reliability) + '</td>' +
+      '<td style="' + td + MN + '">' + pct(ed ? s.efficiency : s.emission_tech) + '</td>' +
+      '<td style="' + td + MN + 'text-align:right;color:var(--gold);">' + (m.per_unit_tpc_eur ? '€' + Math.round(m.per_unit_tpc_eur).toLocaleString() : '—') + '</td>' +
+      '<td style="' + td + MN + 'font-size:8px;">' + stTxt + '</td>' +
+      '<td style="' + td + 'white-space:nowrap;">' +
+        '<button data-action="prop-mod-detail" data-modid="' + m.id + '" style="' + MN + 'font-size:8px;padding:3px 7px;border-radius:2px;border:1px solid var(--border2);background:var(--s3);color:var(--muted2);cursor:pointer;">ℹ Details</button> ' +
+        '<button onclick="onPv3Derive(\'' + m.id + '\')" title="A derivative: a new module built on this one (less R&amp;D and time); this one stays as it is" style="' + MN +
+        'font-size:8px;padding:3px 7px;border-radius:2px;border:1px solid rgba(167,139,250,.45);background:var(--s3);color:var(--purple);cursor:pointer;">🔀 Modify</button></td>' +
+      '</tr>';
+  });
+  if (!rows.length)
+    h += '<tr><td colspan="9" style="padding:10px;font-size:11px;color:var(--muted2);">No module of yours fits this segment and platform yet: develop a new one below.</td></tr>';
+  var btn = 'font-family:DM Mono,monospace;font-size:9px;padding:6px 12px;border-radius:2px;border:1px dashed rgba(200,164,60,.5);background:var(--s2);color:var(--gold);cursor:pointer;margin-right:8px;';
+  h += '<tr><td colspan="9" style="padding:9px 8px;">' +
+    (t !== 'BEV' ? '<button onclick="onPv3New(\'engine\')" style="' + btn + '">＋ Develop a new engine</button>' : '') +
+    (t !== 'ICE' ? '<button onclick="onPv3New(\'edrive\')" style="' + btn + '">＋ Develop a new e-drive' + (t === 'MULTI' ? ' (BEV version)' : '') + '</button>' : '') +
+    '<span style="font-size:10px;color:var(--muted2);">To change an existing one, use 🔀 Modify on its row.</span></td></tr>';
+  return h + '</tbody></table></div>';
+}
+// What is being sold: one line per version (its module, pack, planning mix and the lead).
+function _pv3Summary(plan) {
+  var cfg = _propVerCfg(), MN = 'font-family:DM Mono,monospace;', n = plan.versions.length;
+  var h = '<div style="border:1px solid var(--border2);border-radius:4px;padding:10px;margin-bottom:12px;">' +
+    '<div style="' + MN + 'font-size:8px;text-transform:uppercase;letter-spacing:1px;color:var(--gold);margin-bottom:6px;">Versions sold</div>';
+  if (!n) return h + '<div style="font-size:11px;color:var(--muted2);">Nothing ticked yet: tick at least one powertrain above.</div></div>';
+  h += '<table style="font-size:11px;border-collapse:collapse;width:100%;">';
+  plan.versions.forEach(function(v, i) {
+    var k = v.ice || v.epwt, p = _prop[k] || {};
+    var what = p.mode === 'reuse' && p.module ? _esc(p.module.name) :
+               p.mode === 'derivative' && p.parent ? 'Derivative of ' + _esc(p.parent.name || '') + ' (being designed below)' :
+               p.mode === 'new' ? 'New ' + (k === 'epwt' ? 'e-drive' : 'engine') + ' (being designed below)' : '—';
+    var pack = v.pack ? ' + ' + (v.pack === 'battery2' ? 'plug-in pack' : v.tech === 'bev' ? 'BEV pack' : 'plug-in pack') : '';
+    var mix = cfg.mix[v.tech] != null ? cfg.mix[v.tech] : Math.round(100 / n);
+    h += '<tr style="border-bottom:1px solid var(--border);">' +
+      '<td style="padding:5px 8px 5px 0;color:var(--gold);' + MN + 'font-size:10px;white-space:nowrap;">' + (_VER_LBL[v.tech] || 'engine — pick its type') + '</td>' +
+      '<td style="padding:5px 8px;color:var(--text);">' + what + '<span style="color:var(--muted2);">' + pack + '</span></td>' +
+      (n > 1 ? '<td style="padding:5px 8px;white-space:nowrap;"><input type="number" min="0" max="100" step="5" value="' + mix + '" onchange="onPropVersionMix(\'' + v.tech +
+        '\', this.value)" style="width:52px;background:var(--s3);border:1px solid var(--border2);color:var(--text);font-size:11px;"> <span style="color:var(--muted2);font-size:10px;">% of sales (plan)</span></td>' +
+        '<td style="padding:5px 8px;white-space:nowrap;font-size:10px;color:var(--muted2);"><label style="cursor:pointer;"><input type="radio" name="pv3lead"' + (i === 0 ? ' checked' : '') +
+        (v.tech === '?' ? ' disabled' : '') + ' onchange="onPv3Lead(\'' + v.tech + '\')"> lead</label></td>' : '<td></td><td></td>') +
+      '<td style="padding:5px 0;text-align:right;"><button onclick="onPv3Remove(\'' + k + '\')" title="Stop selling this version" style="' + MN +
+        'font-size:9px;padding:2px 7px;border-radius:2px;border:1px solid var(--border2);background:var(--s3);color:var(--muted2);cursor:pointer;">✕</button></td></tr>';
+  });
   h += '</table>';
-  if (plan.packs.indexOf('battery2') >= 0)
-    h += '<div style="font-size:10px;color:var(--muted2);margin-top:6px;">A plug-in version next to the BEV version takes its own pack (Plug-in pack tab below).</div>';
+  if (n > 1) h += '<div style="font-size:10px;color:var(--muted2);margin-top:6px;">Buyers in each country choose between the versions; the mix is only your plan (§9 / §10 cost the car with it). ' +
+    'The lead is the version the others’ price gaps are set against.</div>';
   return h + '</div>';
 }
 function _propTabs(cur, tabs, fn) {
@@ -26463,63 +26611,63 @@ function buildPWTSection() {
   if (!el) return;
   var pwtType = _getEffectivePwtType();
   var plan = _propSyncVersionSlots();
-  var showIce = (pwtType !== 'BEV');
-  var showBev = plan.needEpwt || plan.packs.length > 0;
-  var cols = (showIce && showBev) ? '1fr 1fr' : '1fr';
+  var MN = 'font-family:DM Mono,monospace;';
+  var box = function(title, col, body) {
+    return '<div style="border:1px solid var(--border2);border-radius:4px;padding:10px;margin-bottom:12px;">' +
+      '<div style="' + MN + 'font-size:8px;text-transform:uppercase;letter-spacing:1px;color:' + col + ';margin-bottom:8px;">' + title + '</div>' + body + '</div>';
+  };
   var html = buildContextBanner();
-  if (pwtType !== 'BEV') html += _propVersionsPanel(plan);
-  html += '<div style="display:grid;grid-template-columns:'+cols+';gap:16px;">';
-  if (showIce) {
-    html += '<div>';
-    html += '<div style="font-family:DM Mono,monospace;font-size:8px;text-transform:uppercase;letter-spacing:1px;color:var(--orange);margin-bottom:8px;">⚙ ICE / HYBRID POWERTRAIN</div>';
-    if (_prop.pwt2) html += _propTabs(_propIceSlot, [['pwt', 'Engine 1 · ' + (_VER_LBL[_propSlotTech('pwt')] || '—')], ['pwt2', 'Engine 2 · ' + (_VER_LBL[_propSlotTech('pwt2')] || '—')]], 'onPropIceTab');
-    html += '<div id="prop-pwt-ice-content">' + buildModuleOptions('ice_pwt', _prop.pwt2 ? _propIceSlot : 'pwt', 'advanceToTopHat') + '</div>';
-    html += '</div>';
+  html += '<div style="border:1px solid var(--border2);border-radius:4px;padding:10px;margin-bottom:12px;">' + _pv3List() + '</div>';
+  html += _pv3Summary(plan);
+  // the designs in progress: one engine form at a time (fixed element ids), the e-drive form
+  var iceK = ['pwt', 'pwt2'].filter(function(k) { return _slotDesigned(_prop[k]) || (_prop[k] && _prop[k].mode === 'derivative'); });
+  if (iceK.length) {
+    var ak = iceK.indexOf(_propIceSlot) >= 0 ? _propIceSlot : iceK[0];
+    var tabs = iceK.length > 1 ? _propTabs(ak, iceK.map(function(k) {
+      return [k, (k === 'pwt' ? 'Engine 1' : 'Engine 2') + ' · ' + (_VER_LBL[_propSlotTech(k)] || 'new')]; }), 'onPropIceTab') : '';
+    html += box('⚙ Engine design · ' + (_prop[ak].mode === 'new' ? 'new development' : 'derivative'), 'var(--orange)',
+      tabs + '<div id="prop-pwt-ice-content">' + buildModuleOptions('ice_pwt', ak, 'advanceToTopHat', {noModes: true}) + '</div>');
   }
-  if (showBev) {
-    html += '<div>';
-    html += '<div style="font-family:DM Mono,monospace;font-size:8px;text-transform:uppercase;letter-spacing:1px;color:var(--cyan);margin-bottom:8px;">⚡ ' + (plan.needEpwt ? 'BEV DRIVETRAIN' : 'PLUG-IN PACK') + '</div>';
-    if (plan.needEpwt) {
-      html += '<div style="border:1px solid var(--border2);border-radius:4px;padding:10px;margin-bottom:10px;">';
-      html += '<div style="font-family:DM Mono,monospace;font-size:8px;color:var(--cyan);margin-bottom:6px;display:flex;align-items:center;gap:6px;">';
-      html += '<span style="background:var(--cyan);color:#000;border-radius:2px;padding:1px 5px;font-size:7px;">①</span> ELECTRIC DRIVE MODULE (EDM)</div>';
-      html += '<div id="prop-pwt-epwt-content">' + buildModuleOptions('epwt', 'epwt', 'advanceToTopHat') + '</div>';
-      html += '</div>';
-    }
-    html += '<div style="border:1px solid var(--border2);border-radius:4px;padding:10px;">';
-    html += '<div style="font-family:DM Mono,monospace;font-size:8px;color:var(--green);margin-bottom:6px;display:flex;align-items:center;gap:6px;">';
-    html += '<span style="background:var(--green);color:#000;border-radius:2px;padding:1px 5px;font-size:7px;">②</span> BATTERY PACK</div>';
+  if (_prop.epwt && (_slotDesigned(_prop.epwt) || _prop.epwt.mode === 'derivative'))
+    html += box('⚡ E-drive design · ' + (_prop.epwt.mode === 'new' ? 'new development' : 'derivative'), 'var(--cyan)',
+      '<div id="prop-pwt-epwt-content">' + buildModuleOptions('epwt', 'epwt', 'advanceToTopHat', {noModes: true}) + '</div>');
+  if (plan.packs.length) {
     var batSlot = plan.packs.indexOf(_propBatSlot) >= 0 ? _propBatSlot : plan.packs[0];
-    if (plan.packs.length > 1) html += _propTabs(batSlot, [['battery', 'BEV pack'], ['battery2', 'Plug-in pack']], 'onPropBatTab');
-    html += '<div id="prop-pwt-battery-content">' + buildModuleOptions('battery', batSlot, 'advanceToTopHat') + '</div>';
-    html += '</div>';
-    html += '</div>';
+    var who = function(pk) {
+      return plan.versions.filter(function(v) { return v.pack === pk; }).map(function(v) { return _VER_LBL[v.tech] || v.tech; }).join(' + ');
+    };
+    var bt = plan.packs.length > 1 ? _propTabs(batSlot, plan.packs.map(function(pk) {
+      return [pk, (pk === 'battery2' || !plan.bev ? 'Plug-in pack' : 'BEV pack') + ' · ' + who(pk)]; }), 'onPropBatTab') : '';
+    html += box('🔋 Battery pack' + (plan.packs.length > 1 ? 's' : '') + ' · for ' + plan.packs.map(who).join(' / '), 'var(--green)',
+      bt + '<div id="prop-pwt-battery-content">' + buildModuleOptions('battery', batSlot, 'advanceToTopHat') + '</div>');
   }
-  html += '</div>';
-  var hint = pwtType==='ICE' ? 'Configure the engine(s), then continue' :
-             pwtType==='BEV' ? 'Configure BEV drivetrain (EDM + Battery), then continue' :
-             'Configure each version’s engine, e-drive and pack, then continue';
+  var hint = !plan.versions.length ? 'Tick at least one powertrain' :
+    'Finish any design and pack above, then continue';
   html += '<div style="margin-top:14px;">' +
-    '<button onclick="advanceToTopHat()" style="font-family:DM Mono,monospace;font-size:9px;' +
+    '<button onclick="advanceToTopHat()" style="' + MN + 'font-size:9px;' +
     'padding:6px 16px;border-radius:2px;border:1px solid rgba(200,164,60,.4);' +
     'background:var(--goldl);color:var(--gold);cursor:pointer;">Continue →</button>' +
-    '<span style="font-family:DM Mono,monospace;font-size:8px;color:var(--muted2);margin-left:10px;">' + hint + '</span></div>';
+    '<span style="' + MN + 'font-size:8px;color:var(--muted2);margin-left:10px;">' + hint + '</span></div>';
   el.innerHTML = html;
 }
 function advanceToTopHat() {
-  // drop slots the versions no longer use (e.g. a BEV e-motor picked before the engine became a plug-in)
   var _pwtT = _getEffectivePwtType(), plan = _propSyncVersionSlots();
   var _need = function(k, what) {
     var p = _prop[k];
-    if (p && !_slotDesigned(p) && !p.module) { toast('⚠ ' + what + ' to continue'); return false; }
+    if (p && ((!_slotDesigned(p) && !p.module) || (p.mode === 'derivative' && !p.parent))) { toast('⚠ ' + what + ' to continue'); return false; }
     return true;
   };
-  if (_pwtT !== 'BEV' && !_need('pwt', 'Select engine 1')) return;
-  if (_prop.pwt2 && !_need('pwt2', 'Select engine 2 (or untick the second engine version)')) return;
-  if (_prop.pwt2 && _propSlotTech('pwt2') && _propSlotTech('pwt2') === _propSlotTech('pwt'))
-    { toast('⚠ Engine 2 must be another technology than engine 1 (e.g. plug-in next to petrol)'); return; }
-  if (plan.needEpwt && !_need('epwt', 'Select an e-Motor module')) return;
-  if (_prop.battery2 && !_need('battery2', 'Configure the plug-in pack')) return;
+  if (!plan.versions.length) { toast('⚠ Tick at least one powertrain to continue'); return; }
+  if (!_need('pwt', 'Finish engine 1')) return;
+  if (!_need('pwt2', 'Finish engine 2')) return;
+  if (plan.versions.some(function(v) { return v.tech === '?'; })) { toast('⚠ Pick the engine type of the new engine to continue'); return; }
+  var _techs = plan.versions.map(function(v) { return v.tech; });
+  if (_techs.some(function(x, i) { return _techs.indexOf(x) !== i; }))
+    { toast('⚠ Two versions of one type (e.g. two petrol engines) are not supported yet: change one engine’s type or untick it'); return; }
+  if (_pwtT === 'BEV' && !_prop.epwt) { toast('⚠ Pick or develop an e-drive to continue'); return; }
+  if (!_need('epwt', 'Finish the e-drive')) return;
+  if (!_need('battery', 'Configure the battery pack')) return;
+  if (!_need('battery2', 'Configure the plug-in pack')) return;
   var s3 = document.getElementById('prop-sec-3-status');
   if (s3) {
     s3.textContent = '\u2713 ' + plan.versions.map(function(v) { return _VER_LBL[v.tech] || v.tech; }).join(' + ');
@@ -26613,6 +26761,7 @@ function onPropICEPWTChange() {
 
   if (!_prop[_propIceSlot]) _prop[_propIceSlot] = {mode:'new', specs:{}};
   if (!_prop[_propIceSlot].specs) _prop[_propIceSlot].specs = {};
+  var _techWas = _propSlotTech(_propIceSlot);
   Object.assign(_prop[_propIceSlot].specs, {
     config_key: ck, power: pw, emission_tech: et*100, reliability: rel*100,
     cost_opt: co*100, weight_opt: wo*100,
@@ -26629,7 +26778,8 @@ function onPropICEPWTChange() {
     _propPtDiagram('ice', bomDiv, _VIS.iceEngine({key:ck, hp:pw, lines:r.material_lines}));
     var s3 = document.getElementById('prop-sec-3-status');
     if (s3) s3.textContent = '✎ ICE ' + ck;
-  } catch(e) { console.warn('ICE PWT proposal BOM error:', e); }
+  } catch(e) { console.warn('ICE PWT proposal BOM error:', e); }  // a new engine type changes the versions (a plug-in needs a pack): §3's list and summary redraw
+  if (_propSlotTech(_propIceSlot) !== _techWas) setTimeout(buildPWTSection, 0);
 }
 
 function onPropEPWTChange() {
