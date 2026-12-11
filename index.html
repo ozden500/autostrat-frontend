@@ -9477,6 +9477,20 @@ var _VOLCURVE_E = {
 var _MARKET_E = {
   VERSION: "1.0.0",
 
+  // Model ageing in utility points (2026-12-11; was -0.5 a quarter, max -15), measured from real sales
+  // history (data/real_world/tools/age_decay.py): [quarters since SOP, points lost]; linear between knots,
+  // flat after the last. Twin of financial_engine.MCE_AGE_KNOTS / mce_age_pts.
+  AGE_KNOTS: [[0, 0.0], [10, 0.0], [14, 0.9], [18, 2.3], [22, 3.9], [26, 6.1], [30, 9.0], [34, 9.9],
+              [38, 12.8], [42, 18.9]],
+  agePts: function(ageQ) {
+    var a = parseFloat(ageQ) || 0, K = this.AGE_KNOTS;
+    if (a <= K[0][0]) return 0;
+    for (var i = 1; i < K.length; i++) {
+      if (a <= K[i][0]) return K[i - 1][1] + (K[i][1] - K[i - 1][1]) * (a - K[i - 1][0]) / (K[i][0] - K[i - 1][0]);
+    }
+    return K[K.length - 1][1];
+  },
+
   // Own-price elasticity per segment (absolute values). Mirrors _MCE_SEG_ELASTICITY in main.py.
   // The segment's base elasticity; demandEps scales it by region (demand curves, below).
   SEG_ELASTICITY: {
@@ -9768,10 +9782,10 @@ var _MARKET_E = {
     attrs.forEach(function(a) { utility += (sc[a]||50) * (weights[a]||0); });
     var _ws = this.SPACE_W[seg] != null ? this.SPACE_W[seg] : 0.05;
     utility = (1 - _ws) * utility + _ws * sc.space;
-    // Model ageing, as clearing applies it (main._mce_utility): -0.5 pts a quarter since SOP (net of
-    // a facelift's age credit), at most -15. o.age_quarters, 0 for a proposal at launch (2026-10-06).
+    // Model ageing, as clearing applies it (main._mce_utility): the measured curve agePts (quarters since
+    // SOP net of age credits; 2026-12-11). o.age_quarters, 0 for a proposal at launch (2026-10-06).
     var _ageQ = parseFloat(o.age_quarters) || 0;
-    if (_ageQ > 0) utility = Math.max(0, utility - Math.min(15, _ageQ * 0.5));
+    if (_ageQ > 0) utility = Math.max(0, utility - this.agePts(_ageQ));
     // Shared design with another of the team's models (o.shared_pts, _SHARED_E; main._mce_utility)
     var _sdPts = parseFloat(o.shared_pts) || 0;
     if (_sdPts > 0) utility = Math.max(0, utility - _sdPts);
@@ -27710,7 +27724,7 @@ function buildReviewSection() {
     h += '<div style="font-family:DM Mono,monospace;font-size:7px;letter-spacing:2px;color:var(--muted);text-transform:uppercase;margin-bottom:4px;">Utility Score</div>';
     h += '<div style="font-family:Orbitron,sans-serif;font-size:40px;font-weight:800;color:'+utilColor+';line-height:1;">'+mkt.utility_score+'</div>';
     h += '<div style="font-family:DM Mono,monospace;font-size:8px;color:var(--muted2);margin-top:3px;">out of 100 — at launch</div>';
-    h += '<div style="font-family:DM Mono,monospace;font-size:7px;color:var(--muted);margin-top:5px;line-height:1.4;">Ages −0.5 pts/quarter<br>after SOP (max −15)</div>';
+    h += '<div style="font-family:DM Mono,monospace;font-size:7px;color:var(--muted);margin-top:5px;line-height:1.4;">Holds ~2.5 years, then ages:<br>−4 pts at 5 y, −9 at 7 y, −19 at 10 y</div>';
     if (mkt.shared && mkt.shared.pts > 0) {
       h += '<div style="font-family:DM Mono,monospace;font-size:7px;color:#fb923c;margin-top:5px;line-height:1.4;" '
          + 'title="Buyers mark a model down when it visibly shares its design with another of your models on sale: '
