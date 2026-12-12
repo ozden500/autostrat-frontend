@@ -9491,6 +9491,24 @@ var _MARKET_E = {
     return K[K.length - 1][1];
   },
 
+  // Value for money (2026-12-12): price is scored against the price buyers expect for the car's content,
+  // reference x e^(VFM_BETA x (content - 50)); content = non-price attribute scores (before brand bonuses)
+  // at the segment's weights, renormalised. VFM_BETA measured from real list prices (770 backtest
+  // generations). Twin of financial_engine.MCE_VFM_BETA / MCE_VFM_CLAMP / mce_content_index / mce_vfm_ref.
+  VFM_BETA: 0.0317,
+  VFM_CLAMP: 25.0,
+  contentIndex: function(sc, w, spaceW) {
+    var num = 0;
+    Object.keys(w).forEach(function(a) { if (a !== 'price') num += (sc[a] != null ? sc[a] : 50) * w[a]; });
+    num = (1 - spaceW) * num + spaceW * (sc.space != null ? sc.space : 50);
+    var den = (1 - spaceW) * (1 - (w.price || 0)) + spaceW;
+    return den > 0 ? num / den : 50;
+  },
+  vfmRef: function(refP, content) {
+    var gap = Math.max(-this.VFM_CLAMP, Math.min(this.VFM_CLAMP, content - 50));
+    return refP * Math.exp(this.VFM_BETA * gap);
+  },
+
   // Own-price elasticity per segment (absolute values). Mirrors _MCE_SEG_ELASTICITY in main.py.
   // The segment's base elasticity; demandEps scales it by region (demand curves, below).
   SEG_ELASTICITY: {
@@ -9710,9 +9728,6 @@ var _MARKET_E = {
     // ── 1. Per-attribute utility scores (0–100) ──────────────────
     var sc = {};
 
-    // Price: sigmoid, steeper sensitivity in lower segments
-    sc.price = this._score(price, refPrice, 'lo', 4);
-
     // Efficiency: favour best available powertrain
     if (hasBev && o.bev_kwh_100km) {
       sc.efficiency = this._score(parseFloat(o.bev_kwh_100km), bench.bev, 'lo', 3);
@@ -9743,6 +9758,11 @@ var _MARKET_E = {
 
     // Space: roominess vs typical for its size and shape (o.roominess, o.roominess_ref m³)
     sc.space = this.spaceScore(o.roominess, o.roominess_ref);
+
+    // Price: value for money, against the price expected for this content (main._mce_utility)
+    var _wsP = this.SPACE_W[seg] != null ? this.SPACE_W[seg] : 0.05;
+    var vfmPrice = this.vfmRef(refPrice, this.contentIndex(sc, weights, _wsP));
+    sc.price = this._score(price, vfmPrice, 'lo', 4);
 
     // ── 2. Brand dimension bonuses ───────────────────────────────
     var brand = (o.brand_code || '').toUpperCase();
@@ -9779,7 +9799,8 @@ var _MARKET_E = {
     // ── 3. Weighted utility ──────────────────────────────────────
     var utility = 0;
     var attrs   = ['price','efficiency','performance','safety','comfort','technology','reliability'];
-    attrs.forEach(function(a) { utility += (sc[a]||50) * (weights[a]||0); });
+    // a score of 0 counts as 0, as in main._mce_utility (was sc[a]||50: a 0 counted as 50)
+    attrs.forEach(function(a) { utility += (sc[a] != null ? sc[a] : 50) * (weights[a]||0); });
     var _ws = this.SPACE_W[seg] != null ? this.SPACE_W[seg] : 0.05;
     utility = (1 - _ws) * utility + _ws * sc.space;
     // Model ageing, as clearing applies it (main._mce_utility): the measured curve agePts (quarters since
@@ -9892,7 +9913,7 @@ var _MARKET_E = {
 
     // ── 8. Build per-attribute display data ──────────────────────
     var benchLabels = {
-      price:       '€' + refPrice + 'k ref',
+      price:       '€' + Math.round(vfmPrice * 10) / 10 + 'k expected',
       efficiency:  hasBev ? bench.bev + ' kWh/100' : bench.fuel + ' L/100',
       performance: bench.t100 + 's target',
       safety:      bench.safety + '% target',
@@ -9904,10 +9925,10 @@ var _MARKET_E = {
     var scoreDetails = {};
     attrs.forEach(function(a) {
       scoreDetails[a] = {
-        score:         sc[a] || 50,
+        score:         sc[a] != null ? sc[a] : 50,
         weight_pct:    Math.round((weights[a] || 0) * 100),
         bench_label:   benchLabels[a] || '—',
-        contribution:  Math.round((sc[a]||50) * (weights[a]||0))
+        contribution:  Math.round((sc[a] != null ? sc[a] : 50) * (weights[a]||0))
       };
     });
 
@@ -9918,6 +9939,7 @@ var _MARKET_E = {
       positioning_color: posCol,
       price_eur_k:     price,
       ref_price_eur_k: refPrice,
+      vfm_price_eur_k: Math.round(vfmPrice * 10) / 10,
       price_ratio_pct: Math.round(ratio * 100),
       used_ref_price:  (o.price_eur_k == null),
       market: {
