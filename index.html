@@ -8609,9 +8609,10 @@ var _CO2_E = {
   },
   versionSplit: function(attrs) {
     var ks = Object.keys(attrs || {}), tot = 0, p = this.VERSION_MEAN_P, sp = 0, sh = {};
+    // versions are a nest (2026-12-13, Python version_split): buyers split by attraction ^ p, the pull's exponent
     ks.forEach(function(k) { var a = Math.max(0, parseFloat(attrs[k] || 0)); tot += a; sp += Math.pow(a, p); });
     if (!(tot > 0)) { ks.forEach(function(k) { sh[k] = 0; }); return {attr: 0, shares: sh}; }
-    ks.forEach(function(k) { sh[k] = Math.max(0, parseFloat(attrs[k] || 0)) / tot; });
+    ks.forEach(function(k) { sh[k] = Math.pow(Math.max(0, parseFloat(attrs[k] || 0)), p) / sp; });
     return {attr: Math.pow(sp / ks.length, 1 / p), shares: sh};
   },
   versionCostDelta: function(specs, mix) {
