@@ -8608,11 +8608,19 @@ var _CO2_E = {
     return out;
   },
   versionSplit: function(attrs) {
-    var ks = Object.keys(attrs || {}), tot = 0, p = this.VERSION_MEAN_P, sp = 0, sh = {};
-    // versions are a nest (2026-12-13, Python version_split): buyers split by attraction ^ p, the pull's exponent
-    ks.forEach(function(k) { var a = Math.max(0, parseFloat(attrs[k] || 0)); tot += a; sp += Math.pow(a, p); });
+    // two levels (2026-12-13, Python version_split): combustion versions are a nest (shares by attraction ^ p);
+    // BEV versions (a nest among themselves) split against that group by plain attraction, the group's
+    // being (sum a ^ p) ^ (1/p); the model's pull is the power mean of all versions
+    var self = this, ks = Object.keys(attrs || {}), tot = 0, p = this.VERSION_MEAN_P, sp = 0, sh = {}, xp = {};
+    var gsp = {}, ga = {}, gtot = 0;
+    ks.forEach(function(k) { var a = Math.max(0, parseFloat(attrs[k] || 0)); tot += a; xp[k] = Math.pow(a, p); sp += xp[k]; });
     if (!(tot > 0)) { ks.forEach(function(k) { sh[k] = 0; }); return {attr: 0, shares: sh}; }
-    ks.forEach(function(k) { sh[k] = Math.pow(Math.max(0, parseFloat(attrs[k] || 0)), p) / sp; });
+    ks.forEach(function(k) { var g = self.keyTech(k) === 'bev' ? 'b' : 'c'; gsp[g] = (gsp[g] || 0) + xp[k]; });
+    Object.keys(gsp).forEach(function(g) { ga[g] = Math.pow(gsp[g], 1 / p); gtot += ga[g]; });
+    ks.forEach(function(k) {
+      var g = self.keyTech(k) === 'bev' ? 'b' : 'c';
+      sh[k] = gsp[g] > 0 ? (ga[g] / gtot) * (xp[k] / gsp[g]) : 0;
+    });
     return {attr: Math.pow(sp / ks.length, 1 / p), shares: sh};
   },
   versionCostDelta: function(specs, mix) {
