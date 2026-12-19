@@ -16709,7 +16709,7 @@ function renderBrand(key) {
   html += '<div style="margin-bottom:10px;border:1px solid var(--border2);border-radius:3px;overflow:hidden;">';
   html += '<div style="padding:8px 10px;background:rgba(255,255,255,.02);">';
   html += '<div style="font-family:DM Mono,monospace;font-size:8px;color:'+awareCol+';text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">📡 COUNTRY ADVERTISING — Builds Local Brand Awareness</div>';
-  html += '<div style="font-size:8px;color:var(--muted2);">Invest per country to grow awareness. Vehicles sold there also passively build presence. Composite A = '+awareScore+'/100</div>';
+  html += '<div style="font-size:8px;color:var(--muted2);">Invest per country to grow awareness. What counts is spend relative to your sales there: the same euros go further where you are small (down to a floor). Vehicles sold there also passively build presence. Composite A = '+awareScore+'/100</div>';
   html += '</div>';
   var REG_LABELS_CC = {EU:'Europe',NA:'North America',APAC:'Asia-Pacific',SA:'South America',MEA:'Middle East & Africa'};
   Object.entries(_REGION_COUNTRIES_JS).forEach(function(entry) {
@@ -16749,7 +16749,9 @@ function renderBrand(key) {
       var bl3      = (REGIONAL_BASELINES_FE[key]||{})[reg] || 50;
       var ccA      = countryAwareness[cc] != null ? parseFloat(countryAwareness[cc]) : Math.round(Math.max(0,Math.min(100, bl3+(c.share-0.10)*20)));
       var ccACol   = ccA>=65?'var(--green)':ccA>=40?'var(--gold)':'var(--orange)';
-      var adComp   = ccSpend > 0 ? Math.round(100/(1+Math.exp(-0.18*(ccSpend-8)))) : 0;
+      // spend counts against the team's sales there (financial_engine.brand_mkt_team_scale, last cleared quarter)
+      var ccScale  = (_brandScores && _brandScores.mkt_scale && _brandScores.mkt_scale.cc && _brandScores.mkt_scale.cc[cc] != null) ? parseFloat(_brandScores.mkt_scale.cc[cc]) : 1;
+      var adComp   = ccSpend > 0 ? Math.round(100/(1+Math.exp(-0.18*(ccSpend*ccScale-8)))) : 0;
       html += '<div style="display:flex;align-items:center;gap:6px;padding:3px 10px 3px 22px;border-bottom:1px solid rgba(255,255,255,.03);">';
       html += '<span style="font-size:10px;min-width:18px;">'+(CC_FLAGS[cc]||'🌐')+'</span>';
       html += '<span style="font-size:8px;color:var(--muted2);min-width:80px;overflow:hidden;white-space:nowrap;">'+(CC_NAMES[cc]||cc)+'</span>';
