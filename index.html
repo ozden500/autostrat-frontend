@@ -9483,15 +9483,26 @@ var _WARRANTY_E = {
       return E._r(fs.reduce(function(a, f, j) { return a + w[j] * f[i]; }, 0) / tw, 6);
     });
   },
-  // region: that region's period (the row's periods map), else period_years
-  policy: function(rows, qabs, region) {
+  ccRegion: function(cc) {
+    var c = String(cc || '').toUpperCase(), E = _WARRANTY_E, out = 'EU';
+    E.REGIONS.forEach(function(r) { if (E._countries(r).some(function(x) { return x.code === c; })) out = r; });
+    return out;
+  },
+  // region: that region's period (the row's periods map), else period_years; cc: that country's
+  // (a country key in the same map, 2026-12-29c), else its region's
+  policy: function(rows, qabs, region, cc) {
     var E = _WARRANTY_E, years = E.DEFAULT_YEARS, at = -1e9;   // history quarters are negative
+    if (cc !== undefined && cc !== null && (region === undefined || region === null)) region = E.ccRegion(cc);
     (rows || []).forEach(function(r) {
       var q = (r.qabs === null || r.qabs === undefined) ? 1e6 : parseInt(r.qabs, 10);
-      var y = r.period_years;
+      var y = r.period_years, pm = r.periods || {};
       if (region !== undefined && region !== null) {
-        var ry = (r.periods || {})[String(region).toUpperCase()];
+        var ry = pm[String(region).toUpperCase()];
         if (ry !== undefined && ry !== null && E.PERIODS.indexOf(parseInt(ry, 10)) >= 0) y = ry;
+      }
+      if (cc !== undefined && cc !== null) {
+        var cy = pm[String(cc).toUpperCase()];
+        if (cy !== undefined && cy !== null && E.PERIODS.indexOf(parseInt(cy, 10)) >= 0) y = cy;
       }
       if (q <= qabs && y !== null && y !== undefined && E.PERIODS.indexOf(parseInt(y, 10)) >= 0 && q >= at) {
         years = parseInt(y, 10); at = q;
@@ -9503,6 +9514,27 @@ var _WARRANTY_E = {
     var out = {};
     _WARRANTY_E.REGIONS.forEach(function(r) { out[r] = _WARRANTY_E.policy(rows, qabs, r); });
     return out;
+  },
+  // every region's period plus the countries set apart from their region
+  periodMap: function(rows, qabs) {
+    var E = _WARRANTY_E, out = E.periods(rows, qabs);
+    E.REGIONS.forEach(function(r) {
+      E._countries(r).forEach(function(c) {
+        var y = E.policy(rows, qabs, r, c.code);
+        if (y !== out[r]) out[c.code] = y;
+      });
+    });
+    return out;
+  },
+  periodAt: function(periods, cc, dflt) {
+    var E = _WARRANTY_E, p = periods || {}, c = String(cc || '').toUpperCase();
+    if (p[c] !== undefined && p[c] !== null) return parseInt(p[c], 10);
+    var r = p[E.ccRegion(c)];
+    return (r !== undefined && r !== null) ? parseInt(r, 10) : (parseInt(dflt, 10) || E.DEFAULT_YEARS);
+  },
+  countryAppeal: function(years, rep, cc, qabs) {
+    var E = _WARRANTY_E;
+    return E.appeal(E.countryYears(years, cc, qabs), rep, E.baseYears(cc, qabs));
   },
   _auto: function(a) {
     var n = parseInt(String(a === undefined || a === null ? 2 : a).toUpperCase().replace(/^L+/, ''), 10);
@@ -15551,13 +15583,14 @@ async function _wtyKeep() {
   }
 }
 
-// region: one sales region (EU / NA / APAC / SA / MEA); none = every region
-async function _wtySetPeriod(years, region) {
+// region: one sales region (EU / NA / APAC / SA / MEA); none = every region; country: one country
+async function _wtySetPeriod(years, region, country) {
   if (_wtyTab.busy) return;
   _wtyTab.busy = true;
   try {
     var body = {period_years: years};
-    if (region) body.region = region;
+    if (country) body.country = country;
+    else if (region) body.region = region;
     var res = await fetch(API_URL + '/sessions/' + sessionId + '/teams/' + teamId + '/warranty', {
       method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
     });
@@ -15570,6 +15603,12 @@ async function _wtySetPeriod(years, region) {
     _wtyTab.busy = false;
     _renderWarrantyTab();
   }
+}
+
+function _wtyToggleRegion(r) {
+  _wtyTab.open = _wtyTab.open || {};
+  _wtyTab.open[r] = !_wtyTab.open[r];
+  _renderWarrantyTab();
 }
 
 async function _wtySetQuality(vid, key, val) {
@@ -15621,7 +15660,8 @@ function _renderWarrantyTab() {
 
   // Warranty period
   var pers = d.periods || {}, regs = E.REGIONS.filter(function(r) { return pers[r] !== undefined; });
-  var mixed = regs.some(function(r) { return pers[r] !== pers[regs[0]]; });
+  var ownCc = Object.keys(pers).filter(function(k) { return E.REGIONS.indexOf(k) < 0; });
+  var mixed = regs.some(function(r) { return pers[r] !== pers[regs[0]]; }) || ownCc.length > 0;
   if (!d.locked && !d.decided_this_round) {
     h += '<div style="display:flex;align-items:center;gap:12px;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.06);border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:10px;color:var(--text);">'
        + '<span style="flex:1;">Round decision: the periods below are ' + (d.decided_qabs == null ? 'the 3-year default (never set)' : 'carried from an earlier round')
@@ -15646,10 +15686,19 @@ function _renderWarrantyTab() {
          '<div style="font-size:9px;color:var(--muted);margin-top:2px;">' + note[y] + '</div></div>';
   });
   h += '</div>';
-  // Per region (2026-12-29): each region's period, judged by buyers against their market's usual term
-  var br = d.by_region || {};
+  // Per region (2026-12-29): each region's period, judged by buyers against their market's usual term;
+  // ▸ opens the region's countries (2026-12-29c): a country may be set apart from its region
+  var br = d.by_region || {}, bcc = d.by_country || {};
+  _wtyTab.open = _wtyTab.open || {};
+  var cell = function(on, p, click) {
+    var ap = ((p.appeal || 1) - 1) * 100;
+    return '<td ' + (d.locked ? '' : 'onclick="' + click + '" ') + 'style="text-align:center;padding:4px;cursor:' + (d.locked ? 'default' : 'pointer') + ';">'
+         + '<div style="border:1px solid ' + (on ? 'var(--gold)' : 'var(--border)') + ';background:' + (on ? 'rgba(251,191,36,0.08)' : 'var(--s2)') + ';border-radius:5px;padding:4px 2px;">'
+         + '<div style="font-size:10px;color:' + (on ? 'var(--gold)' : 'var(--text)') + ';">' + (on ? '● ' : '') + m(p.expense_m) + '</div>'
+         + '<div style="font-size:8px;color:' + (ap > 0.05 ? 'var(--green)' : ap < -0.05 ? 'var(--red)' : 'var(--muted2)') + ';">' + (Math.abs(ap) < 0.05 ? '±0%' : (ap > 0 ? '+' : '') + ap.toFixed(1) + '%') + '</div></div></td>';
+  };
   if (regs.length) {
-    h += head('BY REGION', 'a period per sales region · buyers compare it with what is usual where they buy (2 years in most of the EU, 3 elsewhere)');
+    h += head('BY REGION', 'a period per sales region · ▸ opens its countries: set one apart if you want · buyers compare it with what is usual where they buy (2 years in most of the EU, 3 elsewhere)');
     h += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;margin-bottom:6px;">';
     h += '<tr style="border-bottom:1px solid var(--border);"><th style="text-align:left;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">REGION</th>'
        + '<th style="text-align:right;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">UNITS</th>'
@@ -15658,24 +15707,39 @@ function _renderWarrantyTab() {
        + E.PERIODS.map(function(y) { return '<th style="text-align:center;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">' + y + ' YRS</th>'; }).join('') + '</tr>';
     regs.forEach(function(r) {
       var x = br[r] || {}, mk = x.market || [1, 1, 1], u = x.units || 0;
-      h += '<tr style="border-bottom:1px solid var(--border);"><td style="padding:5px 6px;font-size:10px;color:var(--text);">' + r + '</td>'
+      var ccs = E._countries(r).map(function(c) { return c.code; }).filter(function(cc) { return bcc[cc]; });
+      var nOwn = ccs.filter(function(cc) { return bcc[cc].own; }).length, open = !!_wtyTab.open[r];
+      h += '<tr style="border-bottom:1px solid var(--border);"><td onclick="_wtyToggleRegion(\'' + r + '\')" title="show / hide its countries" style="padding:5px 6px;font-size:10px;color:var(--text);cursor:pointer;white-space:nowrap;">'
+         + (open ? '▾ ' : '▸ ') + r + (nOwn ? ' <span style="font-size:8px;color:var(--gold);">' + nOwn + ' set apart</span>' : '') + '</td>'
          + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--text);">' + Math.round(u).toLocaleString() + '</td>'
          + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--text);">' + (u ? eur(x.expense_m * 1e6 / u) : '—') + '</td>'
          + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--muted2);">×' + mk[0].toFixed(2) + ' · ×' + mk[1].toFixed(2) + ' · ×' + mk[2].toFixed(2) + '</td>';
       E.PERIODS.forEach(function(y) {
-        var on = pers[r] === y, p = ((x.by_period || {})[String(y)]) || {};
-        var ap = ((p.appeal || 1) - 1) * 100;
-        h += '<td ' + (d.locked ? '' : 'onclick="_wtySetPeriod(' + y + ',\'' + r + '\')" ') + 'style="text-align:center;padding:4px;cursor:' + (d.locked ? 'default' : 'pointer') + ';">'
-           + '<div style="border:1px solid ' + (on ? 'var(--gold)' : 'var(--border)') + ';background:' + (on ? 'rgba(251,191,36,0.08)' : 'var(--s2)') + ';border-radius:5px;padding:4px 2px;">'
-           + '<div style="font-size:10px;color:' + (on ? 'var(--gold)' : 'var(--text)') + ';">' + (on ? '● ' : '') + m(p.expense_m) + '</div>'
-           + '<div style="font-size:8px;color:' + (ap > 0.05 ? 'var(--green)' : ap < -0.05 ? 'var(--red)' : 'var(--muted2)') + ';">' + (Math.abs(ap) < 0.05 ? '±0%' : (ap > 0 ? '+' : '') + ap.toFixed(1) + '%') + '</div></div></td>';
+        h += cell(pers[r] === y, ((x.by_period || {})[String(y)]) || {}, '_wtySetPeriod(' + y + ',\'' + r + '\')');
       });
       h += '</tr>';
+      if (open) {
+        ccs.forEach(function(cc) {
+          var c = bcc[cc], cm = c.market || [1, 1, 1], cu = c.units || 0;
+          h += '<tr style="border-bottom:1px solid rgba(255,255,255,0.04);background:rgba(255,255,255,0.015);">'
+             + '<td style="padding:4px 6px 4px 22px;font-size:9px;color:' + (c.own ? 'var(--gold)' : 'var(--muted2)') + ';white-space:nowrap;" title="usual term there: ' + c.base_years + ' years">'
+             + cc + (c.own ? ' · own' : '') + ' <span style="color:var(--muted);">(usual ' + c.base_years + 'y)</span></td>'
+             + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted2);">' + Math.round(cu).toLocaleString() + '</td>'
+             + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted2);">' + (cu ? eur(c.expense_m * 1e6 / cu) : '—') + '</td>'
+             + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted);">×' + cm[0].toFixed(2) + ' · ×' + cm[1].toFixed(2) + ' · ×' + cm[2].toFixed(2) + '</td>';
+          E.PERIODS.forEach(function(y) {
+            h += cell(c.years === y, (c.by_period || {})[String(y)] || {}, '_wtySetPeriod(' + y + ',\'' + r + '\',\'' + cc + '\')');
+          });
+          h += '</tr>';
+        });
+      }
     });
     h += '</table></div>';
     h += '<div style="font-size:9px;color:var(--muted);margin-bottom:10px;line-height:1.5;">Where a car is sold sets how often a fault becomes a paid claim and what a repair costs '
        + '(labour and parts prices, all against the US). In China the legal minimum is 3 years, so a 2-year warranty sold there counts as 3. '
-       + 'Figures per region: that region\'s warranty cost per quarter at each period, the others as they are, and the attraction change.</div>';
+       + 'Figures per region: that region\'s warranty cost per quarter at each period, the others as they are, and the attraction change. '
+       + 'A country row sets that country apart from its region (gold = its own period); setting its region again brings it back in line. '
+       + 'Each country is priced at its own claim rate, labour and parts costs, and judged against its usual term.</div>';
   }
   h += '<div style="font-size:9px;color:var(--muted);margin-bottom:16px;line-height:1.5;">A longer warranty covers more claims and moves the cash out later: '
      + 'each quarter\'s cars are paid out over their own warranty years, so a change only affects cars sold from then on. Buyers value it more when your brand\'s '
@@ -35179,11 +35243,19 @@ function _propWarranty(tpcEur, plants) {
     if (!ms.length) return E.unit(Object.assign({}, inp, {launch: launch}));
     var acc = null;
     ms.forEach(function(m, j) {
-      var f = E.regionMarket(m.region), reg = String(m.region).toUpperCase();
-      var uu = E.unit(Object.assign({}, inp, {launch: launch, years: periods[reg] || years, region: reg,
-                                              prop_f: f[0], labour_f: f[1], parts_f: f[2]}));
-      if (!acc) acc = Object.assign({}, uu, {eur_per_car: 0});
-      acc.eur_per_car += uu.eur_per_car * w[j] / tw;
+      // the region's countries by market share, each at its own period (2026-12-29c), market and
+      // scheme; game quarters are >= 0, so China's 3-year minimum applies
+      var reg = String(m.region).toUpperCase(), cs = E._countries(reg);
+      var cw = cs.reduce(function(a, c) { return a + c.share; }, 0);
+      var parts = cw > 0 ? cs.map(function(c) { return [c.code, c.share / cw]; }) : [[null, 1.0]];
+      parts.forEach(function(pc) {
+        var f = pc[0] ? E.market(pc[0]) : E.regionMarket(reg);
+        var cy = pc[0] ? E.countryYears(E.periodAt(periods, pc[0], years), pc[0], 0) : (periods[reg] || years);
+        var uu = E.unit(Object.assign({}, inp, {launch: launch, years: cy, cc: pc[0], region: reg,
+                                                prop_f: f[0], labour_f: f[1], parts_f: f[2]}));
+        if (!acc) acc = Object.assign({}, uu, {eur_per_car: 0});
+        acc.eur_per_car += uu.eur_per_car * w[j] / tw * pc[1];
+      });
     });
     acc.eur_per_car = E._r(acc.eur_per_car, 4);
     return acc;
