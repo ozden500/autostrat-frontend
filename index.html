@@ -15673,16 +15673,17 @@ function _renderWarrantyTab() {
   h += head('WARRANTY PERIOD', 'round decision · every region' + (mixed ? ' (sets all; your regions differ, see below)' : '') + ' · applies to cars sold from ' + _esc(q) + ' on · stays until you change it');
   h += '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:6px;">';
   var note = {2: 'EU legal minimum', 3: 'industry standard', 5: 'e.g. Hyundai, many EV brands', 7: 'e.g. Kia'};
+  // buyers' view, in words only (2026-12-30: no attraction % shown; none exists in real life)
+  var view = {2: ['shorter than most buyers expect', 'var(--red)'], 3: ['what most buyers expect', 'var(--muted2)'],
+              5: ['longer than usual', 'var(--green)'], 7: ['much longer than usual', 'var(--green)']};
   E.PERIODS.forEach(function(y) {
     var on = !mixed && d.years === y, p = bp[String(y)] || {};
-    var ap = ((p.appeal || 1) - 1) * 100;
     h += '<div ' + (d.locked ? '' : 'onclick="_wtySetPeriod(' + y + ')" ') + 'style="cursor:' + (d.locked ? 'default' : 'pointer') +
          ';border:1px solid ' + (on ? 'var(--gold)' : 'var(--border)') + ';background:' + (on ? 'rgba(251,191,36,0.08)' : 'var(--s2)') +
          ';border-radius:6px;padding:8px;">' +
          '<div style="font-size:12px;font-weight:700;color:' + (on ? 'var(--gold)' : 'var(--text)') + ';">' + (on ? '● ' : '○ ') + y + ' years</div>' +
          '<div style="font-size:11px;color:var(--text);margin-top:3px;">' + m(p.expense_m) + '/qtr</div>' +
-         '<div style="font-size:9px;color:' + (ap > 0 ? 'var(--green)' : ap < 0 ? 'var(--red)' : 'var(--muted2)') + ';margin-top:3px;">' +
-         (ap === 0 ? 'no demand effect' : (ap > 0 ? '+' : '') + ap.toFixed(1) + '% attraction') + '</div>' +
+         '<div style="font-size:9px;color:' + view[y][1] + ';margin-top:3px;">' + view[y][0] + '</div>' +
          '<div style="font-size:9px;color:var(--muted);margin-top:2px;">' + note[y] + '</div></div>';
   });
   h += '</div>';
@@ -15691,11 +15692,11 @@ function _renderWarrantyTab() {
   var br = d.by_region || {}, bcc = d.by_country || {};
   _wtyTab.open = _wtyTab.open || {};
   var cell = function(on, p, click) {
-    var ap = ((p.appeal || 1) - 1) * 100;
+    var ap = ((p.appeal || 1) - 1) * 100;      // only its direction is shown: vs the usual term there
     return '<td ' + (d.locked ? '' : 'onclick="' + click + '" ') + 'style="text-align:center;padding:4px;cursor:' + (d.locked ? 'default' : 'pointer') + ';">'
          + '<div style="border:1px solid ' + (on ? 'var(--gold)' : 'var(--border)') + ';background:' + (on ? 'rgba(251,191,36,0.08)' : 'var(--s2)') + ';border-radius:5px;padding:4px 2px;">'
          + '<div style="font-size:10px;color:' + (on ? 'var(--gold)' : 'var(--text)') + ';">' + (on ? '● ' : '') + m(p.expense_m) + '</div>'
-         + '<div style="font-size:8px;color:' + (ap > 0.05 ? 'var(--green)' : ap < -0.05 ? 'var(--red)' : 'var(--muted2)') + ';">' + (Math.abs(ap) < 0.05 ? '±0%' : (ap > 0 ? '+' : '') + ap.toFixed(1) + '%') + '</div></div></td>';
+         + '<div style="font-size:8px;color:' + (ap > 0.05 ? 'var(--green)' : ap < -0.05 ? 'var(--red)' : 'var(--muted2)') + ';">' + (Math.abs(ap) < 0.05 ? 'usual' : ap > 0 ? 'longer' : 'shorter') + '</div></div></td>';
   };
   if (regs.length) {
     h += head('BY REGION', 'a period per sales region · ▸ opens its countries: set one apart if you want · buyers compare it with what is usual where they buy (2 years in most of the EU, 3 elsewhere)');
@@ -15703,30 +15704,27 @@ function _renderWarrantyTab() {
     h += '<tr style="border-bottom:1px solid var(--border);"><th style="text-align:left;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">REGION</th>'
        + '<th style="text-align:right;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">UNITS</th>'
        + '<th style="text-align:right;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">€/CAR</th>'
-       + '<th style="text-align:right;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;" title="claims vs US · labour cost vs US · parts prices vs US">MARKET (CLAIMS · LABOUR · PARTS)</th>'
        + E.PERIODS.map(function(y) { return '<th style="text-align:center;padding:4px 6px;font-size:8px;color:var(--muted);font-weight:400;">' + y + ' YRS</th>'; }).join('') + '</tr>';
     regs.forEach(function(r) {
-      var x = br[r] || {}, mk = x.market || [1, 1, 1], u = x.units || 0;
+      var x = br[r] || {}, u = x.units || 0;
       var ccs = E._countries(r).map(function(c) { return c.code; }).filter(function(cc) { return bcc[cc]; });
       var nOwn = ccs.filter(function(cc) { return bcc[cc].own; }).length, open = !!_wtyTab.open[r];
       h += '<tr style="border-bottom:1px solid var(--border);"><td onclick="_wtyToggleRegion(\'' + r + '\')" title="show / hide its countries" style="padding:5px 6px;font-size:10px;color:var(--text);cursor:pointer;white-space:nowrap;">'
          + (open ? '▾ ' : '▸ ') + r + (nOwn ? ' <span style="font-size:8px;color:var(--gold);">' + nOwn + ' set apart</span>' : '') + '</td>'
          + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--text);">' + Math.round(u).toLocaleString() + '</td>'
-         + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--text);">' + (u ? eur(x.expense_m * 1e6 / u) : '—') + '</td>'
-         + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--muted2);">×' + mk[0].toFixed(2) + ' · ×' + mk[1].toFixed(2) + ' · ×' + mk[2].toFixed(2) + '</td>';
+         + '<td style="text-align:right;padding:5px 6px;font-size:10px;color:var(--text);">' + (u ? eur(x.expense_m * 1e6 / u) : '—') + '</td>';
       E.PERIODS.forEach(function(y) {
         h += cell(pers[r] === y, ((x.by_period || {})[String(y)]) || {}, '_wtySetPeriod(' + y + ',\'' + r + '\')');
       });
       h += '</tr>';
       if (open) {
         ccs.forEach(function(cc) {
-          var c = bcc[cc], cm = c.market || [1, 1, 1], cu = c.units || 0;
+          var c = bcc[cc], cu = c.units || 0;
           h += '<tr style="border-bottom:1px solid rgba(255,255,255,0.04);background:rgba(255,255,255,0.015);">'
              + '<td style="padding:4px 6px 4px 22px;font-size:9px;color:' + (c.own ? 'var(--gold)' : 'var(--muted2)') + ';white-space:nowrap;" title="usual term there: ' + c.base_years + ' years">'
              + cc + (c.own ? ' · own' : '') + ' <span style="color:var(--muted);">(usual ' + c.base_years + 'y)</span></td>'
              + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted2);">' + Math.round(cu).toLocaleString() + '</td>'
-             + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted2);">' + (cu ? eur(c.expense_m * 1e6 / cu) : '—') + '</td>'
-             + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted);">×' + cm[0].toFixed(2) + ' · ×' + cm[1].toFixed(2) + ' · ×' + cm[2].toFixed(2) + '</td>';
+             + '<td style="text-align:right;padding:4px 6px;font-size:9px;color:var(--muted2);">' + (cu ? eur(c.expense_m * 1e6 / cu) : '—') + '</td>';
           E.PERIODS.forEach(function(y) {
             h += cell(c.years === y, (c.by_period || {})[String(y)] || {}, '_wtySetPeriod(' + y + ',\'' + r + '\',\'' + cc + '\')');
           });
@@ -15736,10 +15734,10 @@ function _renderWarrantyTab() {
     });
     h += '</table></div>';
     h += '<div style="font-size:9px;color:var(--muted);margin-bottom:10px;line-height:1.5;">Where a car is sold sets how often a fault becomes a paid claim and what a repair costs '
-       + '(labour and parts prices, all against the US). In China the legal minimum is 3 years, so a 2-year warranty sold there counts as 3. '
-       + 'Figures per region: that region\'s warranty cost per quarter at each period, the others as they are, and the attraction change. '
+       + '(local labour and parts prices). In China the legal minimum is 3 years, so a 2-year warranty sold there counts as 3. '
+       + 'Figures per region: that region\'s warranty cost per quarter at each period, the others as they are; below it, whether buyers there see the period as shorter than usual, usual or longer. '
        + 'A country row sets that country apart from its region (gold = its own period); setting its region again brings it back in line. '
-       + 'Each country is priced at its own claim rate, labour and parts costs, and judged against its usual term.</div>';
+       + 'Each country is priced at its own claim rate and repair costs, and judged against its usual term.</div>';
   }
   h += '<div style="font-size:9px;color:var(--muted);margin-bottom:16px;line-height:1.5;">A longer warranty covers more claims and moves the cash out later: '
      + 'each quarter\'s cars are paid out over their own warranty years, so a change only affects cars sold from then on. Buyers value it more when your brand\'s '
@@ -15775,7 +15773,7 @@ function _renderWarrantyTab() {
      + '<b>Reliability</b> comes from the module designs (§2–§5); +30 points halves the claims, and underfunded R&D lowers it. '
      + '<b>Launch</b>: a model\'s first ' + E.LAUNCH_Q + ' quarters of production carry extra claims in proportion to its new modules. '
      + '<b>Quality system / inspection</b> apply at every plant building the car, from the next clearing; their per-car cost is in COGS. '
-     + 'Plant automation (§7) also counts: L1 ×1.15 … L4 ×0.87. €/claim = €' + E.CLAIM_FIXED_EUR + ' labour at the US rate + ' + (E.CLAIM_TPC_PCT * 100) + '% of the car\'s unit cost in parts, each scaled to the markets the car is sold in; claims/car and €/claim are shown at the model\'s plan markets, €/car at where it was sold.</div>';
+     + 'Plant automation (§7) also counts: L1 ×1.15 … L4 ×0.87. €/claim = €' + E.CLAIM_FIXED_EUR + ' labour at the US rate + ' + (E.CLAIM_TPC_PCT * 100) + '% of the car\'s unit cost in parts, each scaled to where the car was sold.</div>';
   h += '</div>';
   el.innerHTML = h;
 }
