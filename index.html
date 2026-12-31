@@ -9345,7 +9345,11 @@ var _WARRANTY_E = {
   CN_PROP_YEARS: [[2021, 0.55], [2022, 0.60], [2023, 0.65], [2024, 0.70]],   // China propensity by year
   APPEAL: {2: 0.985, 3: 1.00, 5: 1.03, 7: 1.05},
   DESIGN_REF: 60.0, DESIGN_HALVING: 30.0, LAUNCH_Q: 4,
-  RAMP_LAUNCH: {SLOW: 0.15, STANDARD: 0.30, FAST: 0.50},
+  // module maturity (2027-01-01, docs/MODULE_MATURITY_SPEC.md): mirrors WTY_LAUNCH_L_* / WTY_RAMP_K /
+  // WTY_EXPOSURE_DET / WTY_FIX_LAG_Q / WTY_MAT_* / WTY_PLANT_* / WTY_PROCESS_SHARE
+  LAUNCH_L_DESIGN: 0.13, LAUNCH_L_PLANT: 0.07, RAMP_K: {SLOW: 0.6, STANDARD: 1.0, FAST: 1.5},
+  EXPOSURE_DET: 375000.0, FIX_LAG_Q: 2, MAT_RATE_Q: 0.01, MAT_FLOOR: 0.75,
+  PLANT_EXP: 0.30, PLANT_U0: 10000.0, PROCESS_SHARE: 0.30,
   NEWNESS: {'new': 1.0, 'derivative': 0.5, 'reuse': 0.0},   // a derivative slot uses its own (.deriv.newness)
   QUALITY_TIER: {BASIC: 1.30, STANDARD: 1.00, PREMIUM: 0.80, WORLD_CLASS: 0.65},
   QC: {INCOMING: 1.10, PROCESS: 1.00, EOL: 0.90},
@@ -9368,7 +9372,8 @@ var _WARRANTY_E = {
   BASE_DEFAULT: 3, IN_BASE3_QABS: -2, CN_MIN_QABS: -12, REGIONS: ['EU', 'NA', 'APAC', 'SA', 'MEA'],
   FIELD_SERVICE: {NONE: 1.10, BASIC: 1.00, PREMIUM: 0.90},
   SPARE_PARTS: {REACTIVE: 1.00, DEALER_MANAGED: 0.95, PROACTIVE: 0.90},
-  QUALITY_TIER_COST_EUR: {BASIC: -120.0, STANDARD: 0.0, PREMIUM: 160.0, WORLD_CLASS: 380.0},
+  QUALITY_TIER_COST_EUR: {BASIC: -100.0, STANDARD: 0.0, PREMIUM: 90.0, WORLD_CLASS: 200.0},   // re-estimated 2027-01-01
+  REWORK_EUR: {BASIC: 45.0, STANDARD: 0.0, PREMIUM: -35.0, WORLD_CLASS: -70.0},                 // scrap and rework by tier
   QC_COST_EUR: {INCOMING: -30.0, PROCESS: 0.0, EOL: 30.0},
   _r: function(x, d) { var f = Math.pow(10, d); return Math.round(x * f) / f; },
   _y: function(years) { return Math.max(1, Math.min(_WARRANTY_E.YEAR_CLAIMS.length, parseInt(years, 10) || _WARRANTY_E.DEFAULT_YEARS)); },
@@ -9558,19 +9563,26 @@ var _WARRANTY_E = {
     var autoF = autos.length ? autos.reduce(function(a, b) { return a + b; }, 0) / autos.length : 1.0;
     return {quality_tier: tier, qc_intensity: qc, automation_f: _WARRANTY_E._r(autoF, 6),
             mfg_f: _WARRANTY_E._r(_WARRANTY_E.QUALITY_TIER[tier] * _WARRANTY_E.QC[qc] * autoF, 6),
-            cost_delta_eur: _WARRANTY_E.QUALITY_TIER_COST_EUR[tier] + _WARRANTY_E.QC_COST_EUR[qc]};
+            rework_eur: _WARRANTY_E.REWORK_EUR[tier],
+            cost_delta_eur: _WARRANTY_E.QUALITY_TIER_COST_EUR[tier] + _WARRANTY_E.QC_COST_EUR[qc] + _WARRANTY_E.REWORK_EUR[tier]};
   },
   unit: function(inp) {
     var E = _WARRANTY_E; inp = inp || {};
     var rel = (inp.reliability === null || inp.reliability === undefined) ? E.DESIGN_REF : parseFloat(inp.reliability);
     var design = Math.pow(2, -(rel - E.DESIGN_REF) / E.DESIGN_HALVING);
     var pt = E.inpPeriodTerms(inp), period = pt[0], sev = pt[1];
-    var launch = 1.0;
-    if (inp.launch) {
-      var rl = E.RAMP_LAUNCH[String(inp.ramp || 'STANDARD').toUpperCase()];
-      launch = 1 + (parseFloat(inp.new_share) || 0) * (rl === undefined ? E.RAMP_LAUNCH.STANDARD : rl);
-    }
     var mfg = (inp.mfg_f === null || inp.mfg_f === undefined) ? 1.0 : parseFloat(inp.mfg_f);
+    // module maturity (2027-01-01): design share at its calendar maturity + the launch design defects not
+    // yet fixed; process share at the plant set-up + the plant's launch defects left
+    var unfixed = (inp.unfixed !== null && inp.unfixed !== undefined) ? parseFloat(inp.unfixed)
+                : (inp.launch ? (parseFloat(inp.new_share) || 0) : 0.0);
+    var plantG = parseFloat(inp.plant_g) || 0.0;
+    var mat = (inp.maturity_f === null || inp.maturity_f === undefined) ? 1.0 : parseFloat(inp.maturity_f);
+    var rk = E.RAMP_K[String(inp.ramp || 'STANDARD').toUpperCase()];
+    if (rk === undefined) rk = 1.0;
+    var sP = E.PROCESS_SHARE, baseQ = (1 - sP) * mat + sP * mfg;
+    var quality = baseQ + E.LAUNCH_L_DESIGN * rk * unfixed + E.LAUNCH_L_PLANT * rk * plantG;
+    var launch = baseQ > 0 ? quality / baseQ : 1.0;
     var sup = E.SUPPLIER_DEV[String(inp.supplier_dev || 'LOW').toUpperCase()];
     if (sup === undefined) sup = 1.0;
     // lifecycle quality projects (and an L cost-down's temporary risk) scale claims
@@ -9578,7 +9590,7 @@ var _WARRANTY_E = {
     // the market the car is sold in (2026-12-29): claim propensity, labour and parts price levels
     var _f = function(x) { return (x === null || x === undefined) ? 1.0 : parseFloat(x); };
     var prop = _f(inp.prop_f), lab = _f(inp.labour_f), parts = _f(inp.parts_f);
-    var claims = E.BASE_CLAIMS * period * design * launch * mfg * sup * life * prop;
+    var claims = E.BASE_CLAIMS * period * design * quality * sup * life * prop;
     var fs = E.FIELD_SERVICE[String(inp.field_service || 'BASIC').toUpperCase()];
     var sp = E.SPARE_PARTS[String(inp.spare_parts || 'REACTIVE').toUpperCase()];
     var repair = (fs === undefined ? 1.0 : fs) * (sp === undefined ? 1.0 : sp);
@@ -9586,9 +9598,13 @@ var _WARRANTY_E = {
     return {claims_per_car: E._r(claims, 6), cost_per_claim_eur: E._r(perClaim, 4),
             eur_per_car: E._r(claims * perClaim, 4), period_f: E._r(period, 6), severity_f: E._r(sev, 6),
             design_f: E._r(design, 6), launch_f: E._r(launch, 6), mfg_f: E._r(mfg, 6),
+            quality_f: E._r(quality, 6), maturity_f: E._r(mat, 6), unfixed: E._r(unfixed, 6), plant_g: E._r(plantG, 6),
             supplier_f: E._r(sup, 6), repair_f: E._r(repair, 6), lifecycle_f: E._r(life, 6),
             prop_f: E._r(prop, 6), labour_f: E._r(lab, 6), parts_f: E._r(parts, 6)};
   },
+  // module maturity helpers (2027-01-01): mirrors _mat_found / plant_launch_g
+  found: function(e) { return 1 - Math.exp(-Math.max(0, parseFloat(e) || 0) / _WARRANTY_E.EXPOSURE_DET); },
+  plantG: function(u) { var E = _WARRANTY_E; return Math.pow((Math.max(0, parseFloat(u) || 0) + E.PLANT_U0) / E.PLANT_U0, -E.PLANT_EXP); },
   // goodwill € per car for each year after the warranty ends, before the case rate (goodwill_terms)
   goodwillTerms: function(inp, u, level, policy) {
     var E = _WARRANTY_E, A = _AFTERSALES_E;
@@ -15810,8 +15826,9 @@ function _renderWarrantyTab() {
     return '<select onchange="_wtySetQuality(\'' + vid + '\',\'' + key + '\',this.value)" style="background:var(--s2);color:var(--text);border:1px solid var(--border);font-family:DM Mono,monospace;font-size:9px;padding:2px;">' +
       opts.map(function(o) { return '<option value="' + o[0] + '"' + (o[0] === curv ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>';
   };
-  var tierOpts = [['BASIC', 'Basic (−€120/car, ×1.30 claims)'], ['STANDARD', 'Standard'], ['PREMIUM', 'Premium (+€160/car, ×0.80)'], ['WORLD_CLASS', 'World-class (+€380/car, ×0.65)']];
-  var qcOpts = [['INCOMING', 'Incoming only (−€30, ×1.10)'], ['PROCESS', 'In-process'], ['EOL', 'End-of-line (+€30, ×0.90)']];
+  // plant decisions act on the plant-caused share of claims (2027-01-01, docs/MODULE_MATURITY_SPEC.md §3.4-3.5)
+  var tierOpts = [['BASIC', 'Basic (−€100/car, rework +€45, claims ×1.09)'], ['STANDARD', 'Standard'], ['PREMIUM', 'Premium (+€90/car, rework −€35, ×0.94)'], ['WORLD_CLASS', 'World-class (+€200/car, rework −€70, ×0.90)']];
+  var qcOpts = [['INCOMING', 'Incoming only (−€30, ×1.03)'], ['PROCESS', 'In-process'], ['EOL', 'End-of-line (+€30, ×0.97)']];
   var th = function(t, al) { return '<th style="text-align:' + (al || 'right') + ';padding:4px 6px;font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;font-weight:400;">' + t + '</th>'; };
   var td = function(t, al, col) { return '<td style="text-align:' + (al || 'right') + ';padding:5px 6px;font-size:10px;color:' + (col || 'var(--text)') + ';">' + t + '</td>'; };
   h += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;">';
@@ -15823,7 +15840,8 @@ function _renderWarrantyTab() {
     h += '<tr style="border-bottom:1px solid var(--border);">' +
       td('<div style="display:flex;align-items:center;gap:6px;">' + _visModelCar(r, 44) + _esc(r.name || '') + '</div>', 'left') + td((r.units || 0).toLocaleString()) +
       td(Math.round(inp.reliability) + ' <span style="color:var(--muted)">×' + r.design_f.toFixed(2) + '</span>', 'right', relCol) +
-      td(inp.launch ? '<span style="color:var(--orange)">×' + r.launch_f.toFixed(2) + '</span>' : '—') +
+      td((parseFloat(inp.unfixed) || 0) > 0.005 ? '<span style="color:var(--orange)" title="Share of its modules\' launch design defects not yet found and fixed: more cars on the road find them sooner">' + Math.round(inp.unfixed * 100) + '% unfixed</span>'
+         : (inp.launch ? '<span style="color:var(--orange)">launch</span>' : '—')) +
       td(sel(r.vehicle_id, 'quality_tier', tierOpts, pq.quality_tier), 'left') +
       td(sel(r.vehicle_id, 'qc_intensity', qcOpts, pq.qc_intensity), 'left') +
       td(r.claims_per_car.toFixed(2)) + td(eur(r.cost_per_claim_eur)) +
@@ -35330,8 +35348,29 @@ function _propWarranty(tpcEur, plants) {
     return acc;
   };
   var u = priced(false);
-  var ul = priced(true);
-  return {car: u.eur_per_car, launchCar: ul.eur_per_car, goodwill: u.goodwill_eur || 0, unit: u, years: years, periods: periods,
+  // module maturity (2027-01-01): per car each quarter of the plan from this model's own cars in
+  // service. Its modules' launch defects (start share = newShare: new 1, derivative its newness, reuse 0)
+  // are found by the car-quarters on the road and fixed FIX_LAG_Q later; its plant learns from the
+  // units it builds; the design matures 1 % a quarter. Others' cars on a shared module or plant are not
+  // counted here (the statement counts them). Warranty is linear in the claims factor and goodwill in
+  // its base (financial_engine.warranty_unit), so one pricing at the neutral point scales.
+  var sP = E.PROCESS_SHARE, base0 = (1 - sP) + sP * pq.mfg_f;
+  var w0 = u.eur_per_car - (u.goodwill_eur || 0), g0 = u.goodwill_eur || 0;
+  var at = function(unitsArr) {
+    var out = [], cum = 0, ex = [];
+    (unitsArr || []).forEach(function(n, i) {
+      var eLag = i - E.FIX_LAG_Q - 1 >= 0 ? ex[i - E.FIX_LAG_Q - 1] : 0;   // ex[j] = car-quarters at the start of j + 1
+      var unfixed = newShare * (1 - E.found(eLag));
+      var mat = Math.max(E.MAT_FLOOR, Math.pow(1 - E.MAT_RATE_Q, i));
+      var baseQ = (1 - sP) * mat + sP * pq.mfg_f;
+      var q = baseQ + E.LAUNCH_L_DESIGN * unfixed + E.LAUNCH_L_PLANT * E.plantG(cum);
+      out.push(base0 > 0 ? (w0 * q + g0 * baseQ) / base0 : u.eur_per_car);
+      ex.push((i ? ex[i - 1] : 0) + cum + (parseFloat(n) || 0));   // car-quarters at the start of i + 1
+      cum += parseFloat(n) || 0;
+    });
+    return out;
+  };
+  return {car: u.eur_per_car, at: at, goodwill: u.goodwill_eur || 0, unit: u, years: years, periods: periods,
           reliability: rel == null ? E.DESIGN_REF : rel, pq: pq, qualityDelta: pq.cost_delta_eur};
 }
 
@@ -35570,6 +35609,7 @@ function calcPropBizCase() {
   });
   var _lcPool=_LIFECYCLE_E.pool(_propPoolParts());
   var _lcPath=_LIFECYCLE_E.costDowns(_lcPool,_lcPlan,_lcUnits,(SESSION_DISCOUNT_RATE||8)/100);
+  var _wtyQ=_wty.at(_lcUnits);   // warranty per car each quarter: launch defects fade, plant learns (2027-01-01)
   var fcfArr=[];
   // Countries in this proposal's regions the team has not entered (Markets tab): their entry
   // fees are an upfront outlay and a standard network there a quarterly cost. The team's
@@ -35599,10 +35639,10 @@ function calcPropBizCase() {
           var co2Car=_co2.car(yr, mkt.region);
           _co2Sum.eur+=uQ*co2Car; _co2Sum.units+=uQ;
           var landed=tpcNum+_srcAdj+mfr.buy_cost_adj+_manufVarDelta(mfr)+lo.l+nR*lo.t
-                     +_wty.qualityDelta+(fcfArr.length<_WARRANTY_E.LAUNCH_Q?_wty.launchCar:_wty.car)
+                     +_wty.qualityDelta+(_wtyQ[pi]!==undefined?_wtyQ[pi]:_wty.car)
                      +_cmd.eur+co2Car+_varDelta-lcSave;
           revM+=uQ*nR/1e6; cogsM+=uQ*landed/1e6; unitsQ+=uQ;
-          var _wC=_wty.qualityDelta+(fcfArr.length<_WARRANTY_E.LAUNCH_Q?_wty.launchCar:_wty.car);
+          var _wC=_wty.qualityDelta+(_wtyQ[pi]!==undefined?_wtyQ[pi]:_wty.car);
           var _bk=_bv.mk[mkt.region]||(_bv.mk[mkt.region]={units:0,rev:0,build:0,wty:0,co2:0,lc:0});
           [_bv,_bk].forEach(function(b){b.units+=uQ;b.rev+=uQ*nR;b.build+=uQ*(landed-_wC-co2Car+lcSave);
                                        b.wty+=uQ*_wC;b.co2+=uQ*co2Car;b.lc+=uQ*lcSave;});
@@ -35621,7 +35661,7 @@ function calcPropBizCase() {
         asTailM=uQ*_AFTERSALES_E.carValue(cr.price,_asPwt,_wty.years,_propAftersalesPolicy(),_asRate).npv_eur/1e6;
         var co2CarF=_co2.car(yr, 'EU');
         _co2Sum.eur+=uQ*co2CarF; _co2Sum.units+=uQ;
-        cogsM+=uQ*(_wty.qualityDelta+(fcfArr.length<_WARRANTY_E.LAUNCH_Q?_wty.launchCar:_wty.car)+_cmd.eur+co2CarF+_varDelta-lcSave)/1e6;
+        cogsM+=uQ*(_wty.qualityDelta+(_wtyQ[pi]!==undefined?_wtyQ[pi]:_wty.car)+_cmd.eur+co2CarF+_varDelta-lcSave)/1e6;
         unitsQ+=uQ;
       }
       // Head-office overhead this model adds (its own admin + the volume-linked share),
@@ -35855,7 +35895,8 @@ function calcPropBizCase() {
         })()
       + '<div style="font-family:DM Mono,monospace;font-size:10px;color:var(--muted2);margin-top:8px;">'
         + 'Warranty (in COGS): €' + Math.round(_wty.car) + '/car (' + _wty.years + '-year warranty; €'
-        + Math.round(_wty.launchCar) + '/car in the first ' + _WARRANTY_E.LAUNCH_Q + ' quarters of production; incl. €'
+        + Math.round((_wtyQ.slice(0, 4).reduce(function(a, b) { return a + b; }, 0) / Math.max(1, Math.min(4, _wtyQ.length))) || _wty.car)
+        + '/car in the first year of production while launch defects are found and fixed; incl. €'
         + Math.round(_wty.goodwill) + '/car goodwill after it ends, Commercial → 🔧 Aftersales) · '
         + _wty.unit.claims_per_car.toFixed(2) + ' claims/car × €' + Math.round(_wty.unit.cost_per_claim_eur) + ' · reliability '
         + Math.round(_wty.reliability) + ' · quality system ' + _wty.pq.quality_tier.replace('_', ' ').toLowerCase()
@@ -39272,7 +39313,7 @@ function drawRadar() {
 // ── Client-side mirror of SupplyChainCostEngine.calc() ──────────────────────
 var _SC_COST_PREVIEW = {
   SOURCING_MAT_ADJ:   {LOCAL:+0.12, BALANCED:0.00, GLOBAL:-0.08},
-  QUALITY_ADD:        {BASIC:0, STANDARD:120, PREMIUM:280, WORLD_CLASS:500},
+  QUALITY_ADD:        {BASIC:20, STANDARD:120, PREMIUM:210, WORLD_CLASS:320},   // re-estimated 2027-01-01 (= cost_engines)
   CONCENTRATION_ADJ:  {SOLE:0.00, DUAL:0.01, MULTI:0.03},
   CONTRACT_ADJ:       {SPOT:+0.025, SHORT_TERM:0.00, LONG_TERM:-0.015},
   QC_ADD:             {INCOMING:0, PROCESS:30, EOL:60},
