@@ -9350,6 +9350,16 @@ var _WARRANTY_E = {
   LAUNCH_L_DESIGN: 0.13, LAUNCH_L_PLANT: 0.07, RAMP_K: {SLOW: 0.6, STANDARD: 1.0, FAST: 1.5},
   EXPOSURE_DET: 375000.0, FIX_LAG_Q: 2, MAT_RATE_Q: 0.01, MAT_FLOOR: 0.75,
   PLANT_EXP: 0.30, PLANT_U0: 10000.0, PROCESS_SHARE: 0.30,
+  // fixing found launch defects takes decisions and engineers (2027-01-01, MODULE_MATURITY_SPEC §3.7):
+  // mirrors FQ_* / fq_module_step / fq_vehicle_path / fq_module_impl_q
+  FQ_T_RC: 0.2, FQ_RHO_CAP: 0.95, FQ_FEF: 0.8, FQ_HOLD_MEAN_Q: 6.0, FQ_REF_K: 0.14,
+  FQ_PRIORITY: {cost: {t_decide: 0.75, p_hold: 0.08, dev_f: 0.95, l_design_f: 1.15},
+                standard: {t_decide: 0.25, p_hold: 0.03, dev_f: 1.00, l_design_f: 1.00},
+                quality: {t_decide: 0.10, p_hold: 0.005, dev_f: 1.05, l_design_f: 0.85}},
+  FQ_STAFF_LEVELS: {lean: 0.75, standard: 1.0, strong: 1.3, max: 1.6},
+  FQ_SW_SHARE: {platform: 0.05, tophat: 0.10, ice_pwt: 0.15, battery: 0.20, epwt: 0.40, eands: 0.60},
+  FQ_HW_IMPL_Q: {platform: 1.0, tophat: 1.0, epwt: 1.0, ice_pwt: 1.5, battery: 1.5, eands: 0.5},
+  FQ_SW_IMPL_Q: 0.25, FQ_OTA_CONN: 0.60,
   NEWNESS: {'new': 1.0, 'derivative': 0.5, 'reuse': 0.0},   // a derivative slot uses its own (.deriv.newness)
   QUALITY_TIER: {BASIC: 1.30, STANDARD: 1.00, PREMIUM: 0.80, WORLD_CLASS: 0.65},
   QC: {INCOMING: 1.10, PROCESS: 1.00, EOL: 0.90},
@@ -9605,6 +9615,47 @@ var _WARRANTY_E = {
   // module maturity helpers (2027-01-01): mirrors _mat_found / plant_launch_g
   found: function(e) { return 1 - Math.exp(-Math.max(0, parseFloat(e) || 0) / _WARRANTY_E.EXPOSURE_DET); },
   plantG: function(u) { var E = _WARRANTY_E; return Math.pow((Math.max(0, parseFloat(u) || 0) + E.PLANT_U0) / E.PLANT_U0, -E.PLANT_EXP); },
+  fqPriority: function(p) { var E = _WARRANTY_E; return E.FQ_PRIORITY[String(p || 'standard').toLowerCase()] || E.FQ_PRIORITY.standard; },
+  fqTEng: function(rho) { var E = _WARRANTY_E; return E.FQ_T_RC / (1 - Math.min(Math.max(0, parseFloat(rho) || 0), E.FQ_RHO_CAP)); },
+  fqImplQ: function(mt, ota) {
+    var E = _WARRANTY_E, k = String(mt || 'tophat');
+    var sw = E.FQ_SW_SHARE[k] === undefined ? 0.10 : E.FQ_SW_SHARE[k];
+    var hw = E.FQ_HW_IMPL_Q[k] === undefined ? 1.0 : E.FQ_HW_IMPL_Q[k];
+    return sw * (ota ? 0.0 : E.FQ_SW_IMPL_Q) + (1 - sw) * hw;
+  },
+  // one quarter of a module's fix pipeline [fixed, open, held, impl in 1 q, impl in 2 q] (fq_module_step)
+  fqStep: function(fq, foundNow, tHaz, tImpl, pHold) {
+    var E = _WARRANTY_E, r8 = function(x) { return E._r(x, 8); };
+    var a0 = (fq || []).concat([0, 0, 0, 0, 0]).slice(0, 5).map(function(x) { return parseFloat(x) || 0; });
+    var f = a0[0], o = a0[1], h = a0[2], i1 = a0[3], i2 = a0[4];
+    o += Math.max(0, parseFloat(foundNow) - (f + o + h + i1 + i2));
+    var done = i1; i1 = i2; i2 = 0;
+    f += done * E.FQ_FEF; o += done * (1 - E.FQ_FEF);
+    var rel = h / E.FQ_HOLD_MEAN_Q; h -= rel;
+    var mv = o * (1 - Math.exp(-1 / Math.max(1e-6, parseFloat(tHaz)))); o -= mv;
+    var held = mv * parseFloat(pHold); h += held;
+    mv = mv - held + rel;
+    var ti = Math.max(0, parseFloat(tImpl) || 0), a = Math.min(2, Math.floor(ti)), fr = a < 2 ? ti - a : 0;
+    var slots = [0, 0, 0];
+    slots[a] += mv * (1 - fr);
+    if (fr > 0) slots[Math.min(2, a + 1)] += mv * fr;
+    f += slots[0] * E.FQ_FEF; o += slots[0] * (1 - E.FQ_FEF);
+    i1 += slots[1]; i2 += slots[2];
+    return [r8(f), r8(o), r8(h), r8(i1), r8(i2)];
+  },
+  // fixed share at the start of each quarter of a new model selling units[i] alone (fq_vehicle_path)
+  fqPath: function(units, staff, priority, tImpl) {
+    var E = _WARRANTY_E, pt = E.fqPriority(priority), cap = Math.max(1e-6, parseFloat(staff) * E.FQ_REF_K);
+    var out = [], fq = [0, 0, 0, 0, 0], s = 0, e = 0;
+    (units || []).forEach(function(u) {
+      out.push(E._r(fq[0], 8));
+      s += parseFloat(u) || 0; e += s;
+      var fnow = E.found(e), tracked = fq.reduce(function(a, b) { return a + b; }, 0);
+      var rho = Math.min(E.FQ_RHO_CAP, Math.max(0, fnow - tracked) / cap);
+      fq = E.fqStep(fq, fnow, pt.t_decide + E.fqTEng(rho), tImpl, pt.p_hold);
+    });
+    return out;
+  },
   // goodwill € per car for each year after the warranty ends, before the case rate (goodwill_terms)
   goodwillTerms: function(inp, u, level, policy) {
     var E = _WARRANTY_E, A = _AFTERSALES_E;
@@ -15679,6 +15730,28 @@ async function _wtySetPeriod(years, region, country) {
   }
 }
 
+// field-quality staffing level and quality priority (MODULE_MATURITY_SPEC §3.7), carried forward
+async function _wtySetFQ(staff, priority) {
+  var d = _wtyTab.data;
+  if (!d || _wtyTab.busy) return;
+  var f = d.fq || {};
+  _wtyTab.busy = true;
+  try {
+    var res = await fetch(API_URL + '/sessions/' + sessionId + '/teams/' + teamId + '/warranty/field-quality', {
+      method: 'PUT', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({staff: staff == null ? (f.staff || 1.0) : staff, priority: priority || f.priority || 'standard'})
+    });
+    var r = await res.json();
+    if (!res.ok) throw new Error(r.detail || ('HTTP ' + res.status));
+    _wtyTab.data = r;
+  } catch (e) {
+    toast('Field quality decision failed: ' + e.message);
+  } finally {
+    _wtyTab.busy = false;
+    _renderWarrantyTab();
+  }
+}
+
 function _wtyToggleRegion(r) {
   _wtyTab.open = _wtyTab.open || {};
   _wtyTab.open[r] = !_wtyTab.open[r];
@@ -15827,6 +15900,30 @@ function _renderWarrantyTab() {
       opts.map(function(o) { return '<option value="' + o[0] + '"' + (o[0] === curv ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>';
   };
   // plant decisions act on the plant-caused share of claims (2027-01-01, docs/MODULE_MATURITY_SPEC.md §3.4-3.5)
+  // Field quality: how fast found launch defects get fixed (§3.7)
+  var fq = d.fq || {}, fl = fq.last || {};
+  var staffOpts = [[0.75, 'Lean (0.75× standard)'], [1.0, 'Standard'], [1.3, 'Strong (1.3×)'], [1.6, 'Max (1.6×)']];
+  var curStaff = parseFloat(fq.staff) || 1.0;
+  if (!staffOpts.some(function(o) { return Math.abs(o[0] - curStaff) < 1e-6; })) staffOpts.push([curStaff, curStaff.toFixed(2) + '× standard']);
+  var prioOpts = [['cost', 'Cost first'], ['standard', 'Standard'], ['quality', 'Quality first']];
+  var fsel = function(opts, val, fn) {
+    return '<select ' + (d.locked ? 'disabled ' : '') + 'onchange="' + fn + '" style="font-family:DM Mono,monospace;font-size:10px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:2px 4px;">'
+      + opts.map(function(o) { return '<option value="' + o[0] + '"' + (String(o[0]) === String(val) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>';
+  };
+  h += head('Field quality', 'fixing launch defects');
+  h += '<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;font-size:10px;color:var(--text);margin-bottom:6px;">'
+     + '<span>Staffing ' + fsel(staffOpts, curStaff, '_wtySetFQ(parseFloat(this.value), null)') + '</span>'
+     + '<span>Priority ' + fsel(prioOpts, fq.priority || 'standard', '_wtySetFQ(null, this.value)') + '</span>'
+     + '<span style="color:var(--muted);">' + Math.round(fq.fte || 0).toLocaleString() + ' engineers this quarter (standard ' + Math.round(fq.standard_fte || 0).toLocaleString() + '), taken from engineering capacity</span>'
+     + (fl.rho != null ? '<span style="color:var(--muted);">Last quarter: team ' + Math.round(fl.rho * 100) + '% busy, a found defect reaches a fix in about ' + (fl.t_fix || 0).toFixed(1) + ' quarters plus the time to change the part</span>' : '')
+     + (fq.decided_this_round ? '<span style="color:var(--green);">✓ set for ' + _esc(q) + '</span>' : '')
+     + '</div>';
+  h += '<div style="font-size:9px;color:var(--muted);margin-bottom:14px;line-height:1.6;">'
+     + 'A new model\'s launch defects show up as its cars build up time on the road; your field-quality engineers then find the cause and change the design. '
+     + 'A busy team makes every fix wait: fixing slows sharply above ~80% busy. The standard team is sized to the modules you launched in the last 8 quarters. '
+     + '<b>Cost first</b> decides slowly, sometimes parks a problem for a year or more, and brings more launch defects, but needs less development work. '
+     + '<b>Quality first</b> decides fast, brings fewer launch defects, and adds validation work to development. '
+     + 'Software on cars with strong connectivity is fixed over the air; tooled parts, castings and cells take longer.</div>';
   var tierOpts = [['BASIC', 'Basic (−€100/car, rework +€45, claims ×1.09)'], ['STANDARD', 'Standard'], ['PREMIUM', 'Premium (+€90/car, rework −€35, ×0.94)'], ['WORLD_CLASS', 'World-class (+€200/car, rework −€70, ×0.90)']];
   var qcOpts = [['INCOMING', 'Incoming only (−€30, ×1.03)'], ['PROCESS', 'In-process'], ['EOL', 'End-of-line (+€30, ×0.97)']];
   var th = function(t, al) { return '<th style="text-align:' + (al || 'right') + ';padding:4px 6px;font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;font-weight:400;">' + t + '</th>'; };
@@ -15840,7 +15937,7 @@ function _renderWarrantyTab() {
     h += '<tr style="border-bottom:1px solid var(--border);">' +
       td('<div style="display:flex;align-items:center;gap:6px;">' + _visModelCar(r, 44) + _esc(r.name || '') + '</div>', 'left') + td((r.units || 0).toLocaleString()) +
       td(Math.round(inp.reliability) + ' <span style="color:var(--muted)">×' + r.design_f.toFixed(2) + '</span>', 'right', relCol) +
-      td((parseFloat(inp.unfixed) || 0) > 0.005 ? '<span style="color:var(--orange)" title="Share of its modules\' launch design defects not yet found and fixed: more cars on the road find them sooner">' + Math.round(inp.unfixed * 100) + '% unfixed</span>'
+      td((parseFloat(inp.unfixed) || 0) > 0.005 ? '<span style="color:var(--orange)" title="Share of its modules\' launch design defects not yet fixed' + (inp.fq_fixed != null ? ': ' + Math.round(inp.fq_fixed * 100) + '% fixed, ' + Math.round(inp.fq_working * 100) + '% found and being fixed, ' + Math.round(inp.fq_unfound * 100) + '% not yet found' : '') + '">' + Math.round(inp.unfixed * 100) + '% unfixed</span>'
          : (inp.launch ? '<span style="color:var(--orange)">launch</span>' : '—')) +
       td(sel(r.vehicle_id, 'quality_tier', tierOpts, pq.quality_tier), 'left') +
       td(sel(r.vehicle_id, 'qc_intensity', qcOpts, pq.qc_intensity), 'left') +
@@ -15851,7 +15948,7 @@ function _renderWarrantyTab() {
   h += '</table></div>';
   h += '<div style="font-size:9px;color:var(--muted);margin-top:10px;line-height:1.6;">'
      + '<b>Reliability</b> comes from the module designs (§2–§5); +30 points halves the claims, and underfunded R&D lowers it. '
-     + '<b>Launch</b>: a model\'s first ' + E.LAUNCH_Q + ' quarters of production carry extra claims in proportion to its new modules. '
+     + '<b>Launch</b>: new modules carry extra claims until their launch defects are found (more cars on the road find them sooner) and fixed (Field quality above). '
      + '<b>Quality system / inspection</b> apply at every plant building the car, from the next clearing; their per-car cost is in COGS. '
      + 'Plant automation (§7) also counts: L1 ×1.15 … L4 ×0.87. €/claim = €' + E.CLAIM_FIXED_EUR + ' labour at the US rate + ' + (E.CLAIM_TPC_PCT * 100) + '% of the car\'s unit cost in parts, each scaled to where the car was sold. '
      + '<b>€/car</b> = claims/car × €/claim + goodwill/car.</div>';
@@ -35350,22 +35447,29 @@ function _propWarranty(tpcEur, plants) {
   var u = priced(false);
   // module maturity (2027-01-01): per car each quarter of the plan from this model's own cars in
   // service. Its modules' launch defects (start share = newShare: new 1, derivative its newness, reuse 0)
-  // are found by the car-quarters on the road and fixed FIX_LAG_Q later; its plant learns from the
+  // are found by the car-quarters on the road and fixed at the team's field-quality pace (§3.7); its plant learns from the
   // units it builds; the design matures 1 % a quarter. Others' cars on a shared module or plant are not
   // counted here (the statement counts them). Warranty is linear in the claims factor and goodwill in
   // its base (financial_engine.warranty_unit), so one pricing at the neutral point scales.
   var sP = E.PROCESS_SHARE, base0 = (1 - sP) + sP * pq.mfg_f;
   var w0 = u.eur_per_car - (u.goodwill_eur || 0), g0 = u.goodwill_eur || 0;
+  // fixing (§3.7): the team's field-quality staffing and quality priority (Warranty tab), the modules'
+  // time to put a fix into production (OTA from the E&S connectivity)
+  var fqd = (_wtyTab && _wtyTab.data && _wtyTab.data.fq) || {};
+  var fqStaff = parseFloat(fqd.staff) || 1.0, fqPrio = fqd.priority || 'standard';
+  var conn = parseFloat(getS('eands').connectivity); if (conn > 1) conn /= 100;
+  var ota = !isNaN(conn) && conn >= E.FQ_OTA_CONN;
+  var mts = ['platform', hasIce && !hasBev ? 'ice_pwt' : 'epwt', 'tophat', 'eands'].concat(hasBev ? ['battery'] : []);
+  var tImpl = mts.reduce(function(a, k) { return a + E.fqImplQ(k, ota); }, 0) / mts.length;
+  var ldf = E.fqPriority(fqPrio).l_design_f;
   var at = function(unitsArr) {
-    var out = [], cum = 0, ex = [];
+    var out = [], cum = 0, fixedArr = E.fqPath(unitsArr, fqStaff, fqPrio, tImpl);
     (unitsArr || []).forEach(function(n, i) {
-      var eLag = i - E.FIX_LAG_Q - 1 >= 0 ? ex[i - E.FIX_LAG_Q - 1] : 0;   // ex[j] = car-quarters at the start of j + 1
-      var unfixed = newShare * (1 - E.found(eLag));
+      var unfixed = newShare * ldf * (1 - fixedArr[i]);
       var mat = Math.max(E.MAT_FLOOR, Math.pow(1 - E.MAT_RATE_Q, i));
       var baseQ = (1 - sP) * mat + sP * pq.mfg_f;
       var q = baseQ + E.LAUNCH_L_DESIGN * unfixed + E.LAUNCH_L_PLANT * E.plantG(cum);
       out.push(base0 > 0 ? (w0 * q + g0 * baseQ) / base0 : u.eur_per_car);
-      ex.push((i ? ex[i - 1] : 0) + cum + (parseFloat(n) || 0));   // car-quarters at the start of i + 1
       cum += parseFloat(n) || 0;
     });
     return out;
