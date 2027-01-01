@@ -9328,7 +9328,7 @@ var _WARRANTY_E = {
           ES: 10300.0, NL: 10300.0, BE: 10300.0, SE: 10300.0, AT: 10300.0, PL: 10300.0, ROE: 10300.0},
   CN_PROP_YEARS: [[2021, 0.55], [2022, 0.60], [2023, 0.65], [2024, 0.70]],   // China propensity by year
   APPEAL: {2: 0.985, 3: 1.00, 5: 1.03, 7: 1.05},
-  DESIGN_REF: 60.0, DESIGN_HALVING: 30.0, LAUNCH_Q: 4,
+  DESIGN_REF: 60.0, DESIGN_HALVING: 17.0, LAUNCH_Q: 4,   // +17 points halves claims (measured, 2027-01-01)
   // module maturity (2027-01-01, docs/MODULE_MATURITY_SPEC.md): mirrors WTY_LAUNCH_L_* / WTY_RAMP_K /
   // WTY_EXPOSURE_DET / WTY_FIX_LAG_Q / WTY_MAT_* / WTY_PLANT_* / WTY_PROCESS_SHARE
   LAUNCH_L_DESIGN: 0.13, LAUNCH_L_PLANT: 0.07, RAMP_K: {SLOW: 0.6, STANDARD: 1.0, FAST: 1.5},
@@ -15931,7 +15931,7 @@ function _renderWarrantyTab() {
   });
   h += '</table></div>';
   h += '<div style="font-size:9px;color:var(--muted);margin-top:10px;line-height:1.6;">'
-     + '<b>Reliability</b> comes from the module designs (§2–§5); +30 points halves the claims, and underfunded R&D lowers it. '
+     + '<b>Reliability</b> comes from the module designs (§2–§5); +17 points halves the claims (and costs more the higher it goes), and underfunded R&D lowers it. '
      + '<b>Launch</b>: new modules carry extra claims until their launch defects are found (more cars on the road find them sooner) and fixed (Field quality above). '
      + '<b>Quality system / inspection</b> apply at every plant building the car, from the next clearing; their per-car cost is in COGS. '
      + 'Plant automation (§7) also counts: L1 ×1.15 … L4 ×0.87. €/claim = €' + E.CLAIM_FIXED_EUR + ' labour at the US rate + ' + (E.CLAIM_TPC_PCT * 100) + '% of the car\'s unit cost in parts, each scaled to where the car was sold. '
