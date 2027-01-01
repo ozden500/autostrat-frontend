@@ -9304,7 +9304,7 @@ var _AFTERSALES_E = {
 };
 
 var _WARRANTY_E = {
-  BASE_CLAIMS: Math.round(1.1129 / 1.10 * 1e6) / 1e6, PERIODS: [2, 3, 5, 7], DEFAULT_YEARS: 3,   // 2026-12-30: / (1 + GW_STD_SHARE), goodwill its own term; 2026-12-29b: 1.21 x 2.55 / 2.7725; mirrors WTY_BASE_CLAIMS
+  BASE_CLAIMS: Math.round(1.1129 / 1.10 * 0.553 * 1e6) / 1e6, PERIODS: [2, 3, 5, 7], DEFAULT_YEARS: 3,   // 2027-01-01: x 0.553 (measured claim index level); 2026-12-30: / (1 + GW_STD_SHARE), goodwill its own term; 2026-12-29b: 1.21 x 2.55 / 2.7725; mirrors WTY_BASE_CLAIMS
   // goodwill (2026-12-30, docs/GOODWILL_SPEC.md): mirrors financial_engine GW_* / goodwill_terms / goodwill_unit
   GW_LEVELS: ['strict', 'standard', 'generous'],
   GW_SHARE: {strict: [0.50, 0.25, 0, 0, 0], standard: [0.90, 0.75, 0.60, 0.45, 0.30], generous: [1.00, 0.90, 0.75, 0.60, 0.45]},
