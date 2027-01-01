@@ -16777,6 +16777,7 @@ async function loadBrandsPage() {
     // so it has none, and reading only it showed every brand at the defaults (50 / 50 / 100 /
     // €100M) while the panel showed the real brand index (2026-10-24).
     _brandScores = null;
+    _brandPerceived = [];
     for (var _bi = rounds2.length - 1; _bi >= 0 && _bi >= rounds2.length - 4 && !_brandScores; _bi--) {
       var bsRes = await fetch(API_URL+'/sessions/'+sessionId+'/rounds/'+rounds2[_bi].id+'/brand-scores');
       if (!bsRes.ok) continue;
@@ -17000,12 +17001,13 @@ function _propPerceivedRel() {
   return _BRANDREL_E.buyerRel(rows.reduce(function(s, r){ return s + (+r.p); }, 0) / rows.length, 0, 0, 0);
 }
 
-// The brand's perceived reliability row: by brand name (rolled_up_specs.brand_name), else the team's only row.
+// The brand's perceived reliability row: by brand name (rolled_up_specs.brand_name), else the team's row for
+// cars without a brand name (never another named brand's row).
 function _brandPerceivedRow(key, b) {
   var rows = _brandPerceived || [];
   var k = String(key || '').toLowerCase(), n = String((b && b.name) || '').toLowerCase();
   var hit = rows.find(function(r){ var rb = String(r.brand || '').toLowerCase(); return rb && (rb === k || rb === n); });
-  return hit || (rows.length === 1 ? rows[0] : null);
+  return hit || rows.find(function(r){ return !r.brand; }) || null;
 }
 
 // Perceived reliability panel: the level buyers weigh (0-100, the scale of the vehicle reliability slider) and
