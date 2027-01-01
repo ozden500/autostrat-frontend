@@ -16753,6 +16753,7 @@ async function saveVehicle() {
 // ── BRAND MANAGEMENT ─────────────────────────────────────────
 let currentBrand='alpha';
 var _brandScores = null;      // fetched from /brand-scores for current round
+var _brandPerceived = [];     // this team's perceived reliability rows per brand (brand-scores .perceived, 2027-01-01)
 var _brandDecision = null;    // fetched from /brand-decisions/{team_id}
 var _brandDataRoundId = null; // track which round we loaded for
 var _brandAwareCollapsed = {}; // collapse state per brandKey+'_'+reg
@@ -16781,6 +16782,7 @@ async function loadBrandsPage() {
       if (!bsRes.ok) continue;
       var bsData = await bsRes.json();
       _brandScores = (bsData.scores||[]).find(function(s){ return s.team_id===teamId; }) || null;
+      if (_brandScores) _brandPerceived = (bsData.perceived||[]).filter(function(r){ return r.team_id===teamId; });
     }
 
     // Fetch my marketing decision
@@ -16987,6 +16989,47 @@ async function saveBrandMktDecision(key) {
   } catch(e) { toast('Save error: '+e.message); }
 }
 
+// §9: the perceived reliability a new model of this proposal's brand starts at: its brand's row, else the
+// mean of the team's brands, else null (no rows: the car's own reliability is scored, as before).
+function _propPerceivedRel() {
+  var rows = _brandPerceived || [];
+  if (!rows.length) return null;
+  var bn = String(((_prop.study || {}).rolled_up_specs || {}).brand_name || (_prop.study || {}).brand_code || '');
+  var hit = rows.find(function(r){ return String(r.brand || '').toLowerCase() === bn.toLowerCase(); });
+  if (hit) return _BRANDREL_E.buyerRel(+hit.p, 0, 0, 0);
+  return _BRANDREL_E.buyerRel(rows.reduce(function(s, r){ return s + (+r.p); }, 0) / rows.length, 0, 0, 0);
+}
+
+// The brand's perceived reliability row: by brand name (rolled_up_specs.brand_name), else the team's only row.
+function _brandPerceivedRow(key, b) {
+  var rows = _brandPerceived || [];
+  var k = String(key || '').toLowerCase(), n = String((b && b.name) || '').toLowerCase();
+  var hit = rows.find(function(r){ var rb = String(r.brand || '').toLowerCase(); return rb && (rb === k || rb === n); });
+  return hit || (rows.length === 1 ? rows[0] : null);
+}
+
+// Perceived reliability panel: the level buyers weigh (0-100, the scale of the vehicle reliability slider) and
+// the three things that pull it: owners' experience (the brand's cars sold 1-4 years ago), reliability
+// marketing (Quality dimension) and price positioning. It moves ~4% of the gap a quarter (half in 4.5 years).
+function _brandPerceivedHtml(r) {
+  var f = function(v) { return v == null ? '—' : Math.round(+v); };
+  var target = (r.e != null ? +r.e : +r.p) + (+r.m || 0) + (+r.h || 0);
+  var dir = target > +r.p + 0.5 ? '▲ rising' : (target < +r.p - 0.5 ? '▼ falling' : '● steady');
+  var h = '<div style="background:var(--s2);border:1px solid var(--border2);border-radius:3px;padding:10px 14px;margin-bottom:14px;">';
+  h += '<div style="font-family:DM Mono,monospace;font-size:9px;color:var(--gold);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">PERCEIVED RELIABILITY — what buyers believe</div>';
+  h += '<div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;">';
+  h += '<div><span style="font-family:DM Mono,monospace;font-size:22px;font-weight:700;color:var(--text);">' + f(r.p) + '</span>'
+     + '<span style="font-size:9px;color:var(--muted2);margin-left:6px;">' + dir + ' toward ' + f(Math.min(100, target)) + '</span></div>';
+  h += '<div style="font-size:9px;color:var(--muted2);">Owners\' experience <b style="color:var(--text);font-family:DM Mono,monospace;">' + f(r.e) + '</b>'
+     + (r.e == null ? ' (no cars 1-4 years old yet)' : ' (your cars sold 1-4 years ago)') + '</div>';
+  h += '<div style="font-size:9px;color:var(--muted2);">Reliability marketing <b style="color:var(--text);font-family:DM Mono,monospace;">+' + f(r.m) + '</b> (Quality dimension)</div>';
+  h += '<div style="font-size:9px;color:var(--muted2);">Premium positioning <b style="color:var(--text);font-family:DM Mono,monospace;">+' + f(r.h) + '</b> (price vs segment)</div>';
+  h += '</div>';
+  h += '<div style="font-size:8px;color:var(--muted2);margin-top:6px;font-style:italic;">Buyers weigh this, plus a third of how much more or less reliable a model is than your other cars once it has been on sale a year. Claims follow the cars\' real reliability.</div>';
+  h += '</div>';
+  return h;
+}
+
 function renderBrand(key) {
   const b = BRANDS_FULL[key] || _teamBrandData[key];
   if (!b) return {html:'', key:key, dims:[], scores:[], baseline:[], color:'#888'};
@@ -17131,6 +17174,10 @@ function renderBrand(key) {
     html += '<div style="font-size:8px;color:var(--muted2);margin-top:4px;font-style:italic;">Instructor can edit via Admin panel or API.</div>';
     html += '</div>';
   }
+
+  // Perceived reliability (2027-01-01): what buyers believe about the brand's reliability, and what moves it
+  var _pRow = _brandPerceivedRow(key, b);
+  if (_pRow) html += _brandPerceivedHtml(_pRow);
 
   // 9-dim radar chart
   html += '<div style="display:flex;gap:16px;align-items:flex-start;margin-bottom:16px;">';
@@ -28028,7 +28075,10 @@ function buildReviewSection() {
         adas_level:     esS.adas_level  || 1,
         connectivity:   esS.connectivity|| 30,
         brand_code:     _prop.study ? (_prop.study.brand_code || '') : '',
-        brand_scores:   _brandScores || null
+        brand_scores:   _brandScores || null,
+        // what buyers believe of the brand's reliability (2027-01-01): a new model starts at the brand's
+        // perceived level (its own deviation counts after a year on sale, _BRANDREL_E.buyerRel)
+        perceived_rel:  _propPerceivedRel()
       };
       _propMkt = _MARKET_E.calc(_mIn);
       // shared design with the team's other models, at the list price the score used
