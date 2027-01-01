@@ -4804,22 +4804,22 @@ const MOD_TYPE_INFO = {
 
 const MOD_SPECS = {
   platform: [
-    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher reliability drives AHSS material substitution, precision welding quality, premium adhesives and coating thickness. Increases process cost.'},
+    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Reliability costs more the higher you go: above 60 the extra unit and development cost doubles every +17 points (validation, durability testing, design margin), and claims halve every +17 points.'},
     {id:'comfort',     name:'Comfort',     unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher comfort adds NVH rubber and adhesive content for noise/vibration damping. Also increases assembly labor for fitting acoustic materials.'},
     {id:'safety',      name:'Safety',      unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher safety replaces mild steel with UHSS for crash structures. Increases hot stamping energy and welding precision requirements.'},
   ],
   ice_pwt: [
-    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher reliability drives AHSS material, precision welding, premium adhesives and extra coating passes.'},
+    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Reliability costs more the higher you go: above 60 the extra unit and development cost doubles every +17 points (validation, durability testing, design margin), and claims halve every +17 points.'},
     {id:'power',         name:'Power',         unit:'hp', min:60, max:640, step:10,   def:100},
     {id:'emission_tech', name:'Emission Tech', unit:'',   min:0,  max:1,   step:0.01, def:0.1},
   ],
   epwt: [
-    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher reliability drives AHSS material, precision welding, premium adhesives and extra coating passes.'},
+    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Reliability costs more the higher you go: above 60 the extra unit and development cost doubles every +17 points (validation, durability testing, design margin), and claims halve every +17 points.'},
     {id:'power_kw',    name:'Power',       unit:'kW', min:30, max:1500, step:10,   def:150},
     {id:'efficiency',  name:'Efficiency',  unit:'',   min:0,  max:1,    step:0.01, def:0.7},
   ],
   tophat: [
-    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher reliability drives AHSS material, precision welding, premium adhesives and extra coating passes.'},
+    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Reliability costs more the higher you go: above 60 the extra unit and development cost doubles every +17 points (validation, durability testing, design margin), and claims halve every +17 points.'},
     {id:'comfort', name:'Comfort', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Adds NVH rubber/adhesive content and assembly labor for acoustic materials.'},
     {id:'safety', name:'Safety', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Replaces mild steel with UHSS for crash structures. Increases stamping energy and welding precision.'},
     {id:'roominess',   name:'Roominess',   unit:'m³', min:1.5, max:7.5, step:0.1,  def:2.5},
@@ -4827,7 +4827,7 @@ const MOD_SPECS = {
   ],
   battery: [
     {id:'target_kwh', name:'Energy Capacity', unit:'kWh', min:15, max:250, step:5, def:60, tooltip:'Target pack energy. In proposals the range is constrained by platform volume × chemistry energy density.'},
-    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Higher reliability drives premium cell quality (tolerances/separators), an upgraded BMS + thermal-management pack and more thorough end-of-line testing. Increases material and R&D cost.'},
+    {id:'reliability', name:'Reliability', unit:'%', min:0, max:100, step:1, def:50, tooltip:'Reliability costs more the higher you go: above 60 the extra unit and development cost doubles every +17 points (validation, durability testing, design margin), and claims halve every +17 points.'},
   ],
   eands: [
     {id:'adas_level',   name:'ADAS Level',    unit:'',  min:0, max:5,   step:1,   def:1,  tooltip:'SAE Level 0–5. L3+ requires Zonal architecture minimum; L4/5 requires Centralized.'},
@@ -5355,6 +5355,39 @@ function _epwtSystemSpec(powerKw) {
   return [['EDRIVE_POWER_ELEC', 25 + 0.08*kw, 25 + 0.05*kw, 'all', 'Inverter, gearbox, OBC & DC-DC (bought-in)']];
 }
 
+// Reliability cost (2027-01-01, docs/superpowers/specs/2027-01-01-objective-perceived-reliability-design.md):
+// the reliability-dependent cost doubles every +17 points of a module's reliability slider, zero at 60 —
+// unit cost x (1 + U*g), module R&D x (1 + V*g). Replaced the old per-line terms. Mirrors Python
+// cost_engines.REL_COST_* / rel_cost_g / _rel_scale / _rel_rd (Engine Parity Rule).
+var _REL_COST = {
+  REF: 60.0, HALVING: 17.0, U: 0.0075, V: 0.13,
+  g: function(rel01) {
+    if (rel01 == null) return 0;
+    var r = Math.min(1, Math.max(0, +rel01)) * 100;
+    return Math.pow(2, (r - this.REF) / this.HALVING) - 1;
+  },
+  rd: function(rel01) { return 1 + this.V * this.g(rel01); },
+  scale: function(mats, procs, rel01) {          // internal line format (cost / mach / lcost / ecost / total)
+    var f = 1 + this.U * this.g(rel01);
+    if (Math.abs(f - 1) < 1e-12) return;
+    mats.forEach(function(l){ l.price = l.price*f; l.cost = Math.round(l.cost*f*100)/100; });
+    procs.forEach(function(l){
+      l.mach=Math.round(l.mach*f*100)/100; l.lcost=Math.round(l.lcost*f*100)/100; l.ecost=Math.round(l.ecost*f*100)/100;
+      l.total=Math.round((l.mach+l.lcost+l.ecost)*100)/100;
+    });
+  },
+  scaleApi: function(mats, procs, rel01) {       // API line format (material_cost_eur / process_cost_eur ...)
+    var f = 1 + this.U * this.g(rel01);
+    if (Math.abs(f - 1) < 1e-12) return;
+    mats.forEach(function(l){ l.material_price_eur_kg = l.material_price_eur_kg*f; l.material_cost_eur = Math.round(l.material_cost_eur*f*100)/100; });
+    procs.forEach(function(l){
+      l.machine_cost_eur=Math.round(l.machine_cost_eur*f*100)/100; l.labor_cost_eur=Math.round(l.labor_cost_eur*f*100)/100;
+      l.energy_cost_eur=Math.round(l.energy_cost_eur*f*100)/100;
+      l.process_cost_eur=Math.round((l.machine_cost_eur+l.labor_cost_eur+l.energy_cost_eur)*100)/100;
+    });
+  }
+};
+
 var _PC = {
   VERSION: "2.2.0",
   US_LABOR: 58.0, US_ELEC: 0.08,
@@ -5543,6 +5576,11 @@ var _PC = {
          bev_proc[bev_proc.length-1].labor_cost_eur +
          bev_proc[bev_proc.length-1].energy_cost_eur)*100)/100;
 
+      // Reliability cost on the added multi-energy lines (the single-PWT lines are already priced)
+      var _meOnly = function(a){ return a.filter(function(l){ return l.spec_label === 'Multi-energy'; }); };
+      _REL_COST.scaleApi(_meOnly(ice_mat), _meOnly(ice_proc), rel);
+      _REL_COST.scaleApi(_meOnly(bev_mat), _meOnly(bev_proc), rel);
+
       // Compute adjusted totals from modified BOMs
       function sumVariant(mats, procs) {
         var tm = mats.reduce(function(s,l){return s+(l.material_cost_eur||l.cost||0);},0);
@@ -5561,14 +5599,13 @@ var _PC = {
       var brd = this.BASE_RD[size]||280;
       var cord_me = 0.10*(Math.exp(3*co)-1)/(Math.exp(3)-1);
       var word_me = 0.10*(Math.exp(3*wo)-1)/(Math.exp(3)-1);
-      var reld_me = 0.08*(Math.exp(3*rel)-1)/(Math.exp(3)-1);
       var safd_me = 0.12*(Math.exp(3*saf)-1)/(Math.exp(3)-1);
       var comd_me = 0.05*(Math.exp(3*com)-1)/(Math.exp(3)-1);
-      var rd_multi = brd * 1.50 * (1 + cord_me + word_me + reld_me + safd_me + comd_me);
+      var rd_multi = brd * 1.50 * (1 + cord_me + word_me + safd_me + comd_me) * _REL_COST.rd(rel);
       var rd_fte = rd_multi * this.RD_FTE_SHARE;
       var rd_mat = rd_multi * this.RD_MAT_SHARE;
       var fte_months = Math.round(rd_fte*1000000/this.US_FTE_RATE_MONTH/10)*10;
-      var rd_opt_pct = Math.round((cord_me+word_me+reld_me+safd_me+comd_me)*10000)/100;
+      var rd_opt_pct = Math.round((cord_me+word_me+safd_me+comd_me)*10000)/100;
 
       // Delta vs pure single-PWT
       var ice_pct = Math.round((is.tpc/r_ice.std_platform_tpc_eur-1)*1000)/10;
@@ -5726,21 +5763,7 @@ var _PC = {
       procs.forEach(function(l){l.l=l.l*(1-lr);});
     }
 
-    // E. RELIABILITY → more labor on precision + e-coat, premium adhesive
-    if (rel > 0.001) {
-      // Process: +20% labor on precision welds/machining, +10% on e-coat
-      procs.forEach(function(l){
-        if (_PC.PRECISION[l.code]) l.l = l.l * (1 + rel * 0.20);
-        if (l.code === 'COATING_ECOAT') l.l = l.l * (1 + rel * 0.10);
-      });
-      // Material: premium adhesive grade +15% cost at max reliability
-      mats.forEach(function(l){
-        if (_PC.ADHESIVE[l.code] && !l.spec) {
-          l.price = l.price * (1 + rel * 0.15);
-          l.cost = l.gross * l.price;
-        }
-      });
-    }
+    // E. Reliability: priced on the finished lines (_REL_COST.scale below, 2027-01-01)
 
     // Compute final process costs
     procs.forEach(function(l){
@@ -5761,6 +5784,7 @@ var _PC = {
     var _chMult = (1 + 1.0*Math.max(0, _chCom-0.5)/0.5) * (size==='performance' ? 1.35 : 1.0);
     _systemLines(_PC.CHASSIS_SYSTEMS.filter(function(r){return r[3]==='all'||r[3]===_chKind;}),
                  _PC.CHASSIS_SCALE[size]||1.0, _chMult).forEach(function(l){mats.push(l);});
+    _REL_COST.scale(mats, procs, rel);   // reliability cost on the finished lines (2027-01-01)
 
     var tm=mats.reduce(function(s,l){return s+l.cost;},0);
     var tp=procs.reduce(function(s,l){return s+l.total;},0);
@@ -5776,10 +5800,10 @@ var _PC = {
     // Spec-driven R&D premiums — testing, validation, homologation
     // rel: +8% max (durability/fatigue testing), saf: +12% max (crash campaigns), com: +5% max (NVH)
     // Specs enter at 0-1 range; use same exponential curve as opt sliders
-    var reld=0.08*(Math.exp(3*rel)-1)/(Math.exp(3)-1);  // max +8%  for reliability
     var safd=0.12*(Math.exp(3*saf)-1)/(Math.exp(3)-1);  // max +12% for safety
     var comd=0.05*(Math.exp(3*com)-1)/(Math.exp(3)-1);  // max +5%  for comfort
-    var total_rd = Math.round(brd*(1+cord+word+reld+safd+comd)*10)/10;
+    var reld = _REL_COST.rd(rel) - 1;                  // reliability R&D premium (2027-01-01)
+    var total_rd = Math.round(brd*(1+cord+word+safd+comd)*_REL_COST.rd(rel)*10)/10;
     var rd_fte_cost = Math.round(total_rd*this.RD_FTE_SHARE*100)/100;
     var rd_mat_cost = Math.round(total_rd*this.RD_MAT_SHARE*100)/100;
     var fte_months  = Math.round(rd_fte_cost*1000000/this.US_FTE_RATE_MONTH/10)*10; // round to 10
@@ -5805,7 +5829,7 @@ var _PC = {
       std_platform_tpc_eur:_split.std_tpc_eur,
       dmp:_split.dmp, make:_split.make,
       base_rd_cost_eur_m:brd,
-      rd_premium_pct:Math.round((cord+word+reld+safd+comd)*10000)/100,
+      rd_premium_pct:Math.round(((1+cord+word+safd+comd)*_REL_COST.rd(rel)-1)*10000)/100,
       rd_prem_safety:      Math.round(safd*10000)/100,
       rd_prem_reliability: Math.round(reld*10000)/100,
       rd_prem_comfort:     Math.round(comd*10000)/100,
@@ -6677,18 +6701,7 @@ var _ICE_PC = {
       }
     }
 
-    // Step 7 — Spec driver C: Reliability (precision labor + seal grade premium)
-    if (reliability > 0.001) {
-      procs.forEach(function(l){
-        if (_ICE_PC.PRECISION[l.code]) l.l = l.l * (1 + reliability * 0.20);
-      });
-      mats.forEach(function(l){
-        if (l.code === 'RUBBER_SEAL' && !l.spec) {
-          l.price = l.price * (1 + reliability * 0.15);
-          l.cost  = l.gross * l.price;
-        }
-      });
-    }
+    // Step 7 — Reliability: priced on the finished lines (_REL_COST.scale below, 2027-01-01)
 
     // Step 8a — Weight Optimization: substitute cast iron block → aluminum alloy block
     if (wo > 0.001) {
@@ -6732,6 +6745,7 @@ var _ICE_PC = {
       l.cost  = Math.round(l.gross*l.price*100)/100;
     });
     _systemLines(_iceSystemSpec(power_hp, cylinders), 1.0, 1.0).forEach(function(l){mats.push(l);});
+    _REL_COST.scale(mats, procs, reliability);   // reliability cost on the finished lines (2027-01-01)
 
     // Step 9 — Cost build-up (identical formula to _PC)
     var tm=mats.reduce(function(s,l){return s+l.cost;},0);
@@ -6747,14 +6761,13 @@ var _ICE_PC = {
     var brd = this.BASE_RD[config_key] || (cylinders*40 + (HYBRID_RD_PREM[hybrid_tech]||0));
     var pow_d  = 0.15 * Math.min(1, pw_f/2);
     var emis_d = 0.10 * (emission_tech / 1.0);
-    var rel_d  = 0.08 * (Math.exp(3*reliability)-1) / (Math.exp(3)-1);
     var cord   = 0.10 * (Math.exp(3*co)-1) / (Math.exp(3)-1);
     var word   = 0.10 * (Math.exp(3*wo)-1) / (Math.exp(3)-1);
-    var total_rd    = Math.round(brd*(1+pow_d+emis_d+rel_d+cord+word)*10)/10;
+    var total_rd    = Math.round(brd*(1+pow_d+emis_d+cord+word)*_REL_COST.rd(reliability)*10)/10;
     var rd_fte_cost = Math.round(total_rd*this.RD_FTE_SHARE*100)/100;
     var rd_mat_cost = Math.round(total_rd*this.RD_MAT_SHARE*100)/100;
     var fte_months  = Math.round(rd_fte_cost*1000000/this.US_FTE_RATE_MONTH/10)*10;
-    var rd_prem_pct = Math.round((pow_d+emis_d+rel_d+cord+word)*10000)/100;
+    var rd_prem_pct = Math.round(((1+pow_d+emis_d+cord+word)*_REL_COST.rd(reliability)-1)*10000)/100;
 
     // Step 11 — Return (same shape as _PC.calc())
     var _r = {
@@ -6974,17 +6987,7 @@ var _EPWT_PC = {
       procs.forEach(function(l){l.l=l.l*(1-lr);});
     }
 
-    // Step 8 — Reliability: precision process labor + insulation price premium
-    if (reliability > 0.001) {
-      procs.forEach(function(l){
-        if (_EPWT_PC.PRECISION[l.code]) l.l=l.l*(1+reliability*0.20);
-      });
-      mats.forEach(function(l){
-        if (l.code==='INSULATION_POLY'&&!l.spec){
-          l.price=l.price*(1+reliability*0.15); l.cost=l.gross*l.price;
-        }
-      });
-    }
+    // Step 8 — Reliability: priced on the finished lines (_REL_COST.scale below, 2027-01-01)
 
     // Step 9 — Compute process costs (identical formula to _PC)
     procs.forEach(function(l){
@@ -7001,6 +7004,7 @@ var _EPWT_PC = {
       l.cost  = Math.round(l.gross*l.price*100)/100;
     });
     _systemLines(_epwtSystemSpec(power_kw), 1.0, 1.0).forEach(function(l){mats.push(l);});
+    _REL_COST.scale(mats, procs, reliability);   // reliability cost on the finished lines (2027-01-01)
 
     var tm=mats.reduce(function(s,l){return s+l.cost;},0);
     var tp=procs.reduce(function(s,l){return s+l.total;},0);
@@ -7032,16 +7036,16 @@ var _EPWT_PC = {
     var brd = this.BASE_RD[epwt_class] || 120;
     var pow_d  = 0.15 * Math.min(1, pw_f/2);
     var eff_d  = 0.12 * efficiency;
-    var rel_d  = 0.08*(Math.exp(3*reliability)-1)/(Math.exp(3)-1);
     var cord   = 0.10*(Math.exp(3*co)-1)/(Math.exp(3)-1);
     var word   = 0.10*(Math.exp(3*wo)-1)/(Math.exp(3)-1);
+    var _rrd   = _REL_COST.rd(reliability);
     var total_rd, rd_prem_pct;
     if (make_buy === 'BUY') {
-      total_rd    = Math.round(brd*0.28*(1+rel_d+cord)*10)/10;
-      rd_prem_pct = Math.round((rel_d+cord)*10000)/100;
+      total_rd    = Math.round(brd*0.28*(1+cord)*_rrd*10)/10;
+      rd_prem_pct = Math.round(((1+cord)*_rrd-1)*10000)/100;
     } else {
-      total_rd    = Math.round(brd*(1+pow_d+eff_d+rel_d+cord+word)*10)/10;
-      rd_prem_pct = Math.round((pow_d+eff_d+rel_d+cord+word)*10000)/100;
+      total_rd    = Math.round(brd*(1+pow_d+eff_d+cord+word)*_rrd*10)/10;
+      rd_prem_pct = Math.round(((1+pow_d+eff_d+cord+word)*_rrd-1)*10000)/100;
     }
     var rd_fte_cost = Math.round(total_rd*this.RD_FTE_SHARE*100)/100;
     var rd_mat_cost = Math.round(total_rd*this.RD_MAT_SHARE*100)/100;
@@ -7375,16 +7379,7 @@ var _TOPHAT_PC = {
       });
     }
 
-    // Step 9 — Reliability: precision labor + material grade premiums
-    if (reliability > 0.001) {
-      procs.forEach(function(l){ if(_TOPHAT_PC.PRECISION[l.code]) l.l=l.l*(1+reliability*0.20); });
-      mats.forEach(function(l){
-        if (l.code==='SEALANT'&&!l.spec)      { l.price=l.price*(1+reliability*0.15); l.cost=l.gross*l.price; }
-        if (l.code==='WINDOW_REG'&&!l.spec)   { l.price=l.price*(1+reliability*0.12); l.cost=l.gross*l.price; }
-        if (l.code==='CLOSURE_MECH'&&!l.spec) { l.price=l.price*(1+reliability*0.10); l.cost=l.gross*l.price; }
-        if (l.code==='FASTENERS'&&!l.spec)    { l.price=l.price*(1+reliability*0.08); l.cost=l.gross*l.price; }
-      });
-    }
+    // Step 9 — Reliability: priced on the finished lines (_REL_COST.scale below, 2027-01-01)
 
     // Step 10 — Cost opt: reduce scrap + labor (embedded in BOM, mirrors _PC)
     if (co > 0.001) {
@@ -7417,6 +7412,7 @@ var _TOPHAT_PC = {
         l.total=Math.round((l.mach+l.lcost+l.ecost)*100)/100;
       });
     }
+    _REL_COST.scale(mats, procs, reliability);   // reliability cost on the finished lines (2027-01-01)
 
     var tm=mats.reduce(function(s,l){return s+l.cost;},0);
     var tp=procs.reduce(function(s,l){return s+l.total;},0);
@@ -7430,14 +7426,13 @@ var _TOPHAT_PC = {
     var room_d = 0.08 * Math.min(1, Math.max(0, roominess-2.5)/5.0);
     var prem_d = 0.10 * premiumness;
     var saf_d  = 0.12*(Math.exp(3*safety)-1)/(Math.exp(3)-1);
-    var rel_d  = 0.08*(Math.exp(3*reliability)-1)/(Math.exp(3)-1);
     var cord   = 0.10*(Math.exp(3*co)-1)/(Math.exp(3)-1);
     var word   = 0.10*(Math.exp(3*wo)-1)/(Math.exp(3)-1);
-    var total_rd    = Math.round(brd*(1+room_d+prem_d+saf_d+rel_d+cord+word)*10)/10;
+    var total_rd    = Math.round(brd*(1+room_d+prem_d+saf_d+cord+word)*_REL_COST.rd(reliability)*10)/10;
     var rd_fte_cost = Math.round(total_rd*_TOPHAT_PC.RD_FTE_SHARE*100)/100;
     var rd_mat_cost = Math.round(total_rd*_TOPHAT_PC.RD_MAT_SHARE*100)/100;
     var fte_months  = Math.round(rd_fte_cost*1000000/_TOPHAT_PC.US_FTE_RATE_MONTH/10)*10;
-    var rd_prem_pct = Math.round((room_d+prem_d+saf_d+rel_d+cord+word)*10000)/100;
+    var rd_prem_pct = Math.round(((1+room_d+prem_d+saf_d+cord+word)*_REL_COST.rd(reliability)-1)*10000)/100;
 
     var _r = {
       module_type: 'tophat', config_key: config_key,
@@ -7983,7 +7978,7 @@ var _BATTERY_PC = {
 
   calc: function(config_key, target_kwh, co, reliability) {
     co = co||0; target_kwh = target_kwh||60;
-    var rel = Math.min(1, Math.max(0, reliability||0));   // 0-1 reliability driver (default 0 = neutral)
+    var rel = (reliability == null) ? null : Math.min(1, Math.max(0, +reliability));   // 0-1; null = neutral (R 60)
     var parts     = config_key.split('_');
     var make_buy  = parts[parts.length-1];
     var chemistry = parts.slice(0,-1).join('_');
@@ -8059,20 +8054,8 @@ var _BATTERY_PC = {
       });
     }
 
-    // Reliability driver — better cell quality (tolerances/separators), premium BMS + thermal
-    // management, and more thorough end-of-line testing. Embedded in the relevant BOM lines (no
-    // top-down multiplier), mirroring the other cost engines. MUST stay in sync with Python
-    // BatteryCostEngine (Engine Parity Rule).
-    if (rel > 0.001) {
-      var _cellC = {PURCHASED_CELLS:1};
-      (_BATTERY_PC.CELL_MATS[chemistry]||[]).forEach(function(r){ _cellC[r[0]]=1; });
-      var _relHw = {BMS_ELECTRONICS:1, THERMAL_FILM:1, COOLING_PLATE:1};
-      mats.forEach(function(l){
-        var f = _relHw[l.code] ? (1+rel*0.25) : (_cellC[l.code] ? (1+rel*0.10) : 1);
-        if (f !== 1) l.price = Math.round(l.price*f*100)/100;
-      });
-      procs.forEach(function(l){ if (l.code==='EOL_TEST') l.l = l.l*(1+rel*0.30); });
-    }
+    // Reliability: priced on the finished lines (_REL_COST.scale below, 2027-01-01). MUST stay in sync
+    // with Python BatteryCostEngine (Engine Parity Rule).
 
     // Compute process costs
     procs.forEach(function(l){
@@ -8087,6 +8070,7 @@ var _BATTERY_PC = {
       l.gross=Math.round(l.gross*100)/100; l.net=Math.round(l.net*100)/100;
       l.cost=Math.round(l.gross*l.price*100)/100;
     });
+    _REL_COST.scale(mats, procs, rel);   // reliability cost on the finished lines (2027-01-01)
 
     var tm  = mats.reduce(function(s,l){return s+l.cost;},0);
     var tp  = procs.reduce(function(s,l){return s+l.total;},0);
@@ -8119,14 +8103,14 @@ var _BATTERY_PC = {
     var brd    = chem_props.rd_base || 500;
     var kwh_d  = 0.08 * Math.max(0, target_kwh - 60) / 60;
     var cord   = 0.10 * (Math.exp(3*co)-1) / (Math.exp(3)-1);
-    var rel_d  = 0.08 * (Math.exp(3*rel)-1) / (Math.exp(3)-1);   // reliability R&D premium (max +8%)
+    var _rrd   = _REL_COST.rd(rel);                                // reliability R&D factor (2027-01-01)
     var total_rd, rd_prem_pct;
     if (make_buy === 'BUY') {
-      total_rd    = Math.round(brd * 0.28 * (1 + cord + rel_d) * 10) / 10;
-      rd_prem_pct = Math.round((cord+rel_d)*10000)/100;
+      total_rd    = Math.round(brd * 0.28 * (1 + cord) * _rrd * 10) / 10;
+      rd_prem_pct = Math.round(((1+cord)*_rrd-1)*10000)/100;
     } else {
-      total_rd    = Math.round(brd * (1 + kwh_d + cord + rel_d) * 10) / 10;
-      rd_prem_pct = Math.round((kwh_d+cord+rel_d)*10000)/100;
+      total_rd    = Math.round(brd * (1 + kwh_d + cord) * _rrd * 10) / 10;
+      rd_prem_pct = Math.round(((1+kwh_d+cord)*_rrd-1)*10000)/100;
     }
     var rd_fte_cost = Math.round(total_rd*this.RD_FTE_SHARE*100)/100;
     var rd_mat_cost = Math.round(total_rd*this.RD_MAT_SHARE*100)/100;
@@ -25823,7 +25807,7 @@ function buildModuleOptions(modType, propKey, nextFn, opts) {
         return parts.join('');
       }
 
-      html += propSlider('rel',   'Reliability',        pRel,   'Drives AHSS substitution, precision welding, premium adhesives and extra coating passes.', 'var(--gold)');
+      html += propSlider('rel',   'Reliability',        pRel,   'Reliability costs more the higher you go: above 60 the extra unit and development cost doubles every +17 points (validation, durability testing, design margin), and claims halve every +17 points.', 'var(--gold)');
       html += propSlider('com',   'Comfort',            pCom,   'Adds NVH rubber/adhesive content and assembly labor for acoustic materials.', 'var(--purple)');
       html += propSlider('saf',   'Safety',             pSaf,   'Replaces mild steel with UHSS for crash structures. Increases stamping energy and welding precision.', 'var(--blue)');
 
