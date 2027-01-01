@@ -10098,7 +10098,10 @@ var _MARKET_E = {
     sc.technology  = this._score(techActual, techBench, 'hi', 2.5);
 
     // Reliability: 0-100%
-    sc.reliability = this._score(d01(o.reliability, 0.5) * 100, bench.reliability, 'hi', 2.0);
+    // perceived reliability (2027-01-01): o.perceived_rel (0-100, _BRANDREL_E.buyerRel) replaces the car's own
+    // score and the quality_reliability brand bonus. Mirrors main._mce_utility(perceived_rel=).
+    var _pRel = (o.perceived_rel != null) ? Math.max(0, Math.min(100, +o.perceived_rel)) : null;
+    sc.reliability = this._score((_pRel != null ? d01(_pRel / 100, 0.5) : d01(o.reliability, 0.5)) * 100, bench.reliability, 'hi', 2.0);
 
     // Space: roominess vs typical for its size and shape (o.roominess, o.roominess_ref m³)
     sc.space = this.spaceScore(o.roominess, o.roominess_ref);
@@ -10122,6 +10125,7 @@ var _MARKET_E = {
       };
       Object.entries(DIM_ATTR).forEach(function(e2) {
         var dim=e2[0], attr=e2[1];
+        if (_pRel != null && dim === 'quality_reliability') return;
         var dimScore = typeof bs[dim]==='number' ? bs[dim] : 50;
         var bonus2 = Math.round((dimScore - 50) * 0.20 * _pgBf);
         if (sc[attr] != null) sc[attr] = Math.max(0, Math.min(100, sc[attr] + bonus2));
@@ -10136,6 +10140,7 @@ var _MARKET_E = {
       // Fallback: static brand bonuses (no brand_scores available)
       var bonus = bf.bonus || {};
       Object.keys(bonus).forEach(function(a) {
+        if (_pRel != null && a === 'reliability') return;
         if (sc[a] != null) sc[a] = Math.min(100, sc[a] + bonus[a]);
       });
     }
